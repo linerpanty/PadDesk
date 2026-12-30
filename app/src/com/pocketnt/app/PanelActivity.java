@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
@@ -1492,6 +1493,13 @@ abstract class PanelActivity extends Activity implements Link.Listener {
     public void onPointerShape(int shape) {
         main.post(() -> {
             if (panel != null) panel.setPointerShape(shape);
+        });
+    }
+
+    @Override
+    public void onPointerPicture(Bitmap picture, int x, int y, int unit) {
+        main.post(() -> {
+            if (panel != null) panel.setPointerPicture(picture, x, y, unit);
         });
     }
 
