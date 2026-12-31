@@ -49,6 +49,7 @@ bool host_pc(u64 pc) {
 std::atomic<u32> g_faults[3];  // for POCKETNT_COUNT: unaligned accesses that had to be done here, and other faults
 
 void about_to_write(u64 addr, u64 len) {
+    AddressSpace::get().open_image_cow(addr, len);
     auto pages = AddressSpace::get().open_clean(addr, len);
     if (t_self) t_self->wrote_code.insert(t_self->wrote_code.end(), pages.begin(), pages.end());
 }

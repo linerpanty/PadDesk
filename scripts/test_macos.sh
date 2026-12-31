@@ -33,6 +33,7 @@ if [ "${1:-}" = guest ]; then
         for f in tests/guest/*.expected; do
             n=$(basename "$f" .expected)
             [[ -n ${X86:-} && ( $n == atomics || $n == answers ) ]] && continue  # there is none for 32 bits
+            [[ -z ${X86:-} && $n == imagecow ]] && continue  # and this is for them only
             case $n in pace_gpu | video | vk_smoke | vk_objects | vk_draw | vk_chosen) ;; *) names+=("$n") ;; esac
         done
     fi

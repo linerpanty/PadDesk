@@ -111,6 +111,7 @@ enum class RpcOp : u32 {
     ConsoleControl,    // (event): runs its console control handlers
     MapView,           // a section, (base, offset, size, type, prot, zero_bits)
     UnmapView,         // (address, keep the placeholder)
+    OpenImageCow,      // (address, length): prepare private image pages for a remote write
 };
 
 // Descriptor numbers in a child: 0-2 the terminal, then these, then the inherited ones.

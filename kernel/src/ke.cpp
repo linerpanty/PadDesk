@@ -867,6 +867,10 @@ void answer(Message& q, Message& a) {
         case RpcOp::UnmapView:
             a.status = as.unmap_view(q.a[0], q.a[1]);
             break;
+        case RpcOp::OpenImageCow:
+            a.a[0] = as.open_image_cow(q.a[0], q.a[1]);
+            a.status = st::SUCCESS;
+            break;
         case RpcOp::CloseHandle:
             a.status = close_handle(q.a[0]);
             break;
