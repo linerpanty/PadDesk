@@ -23,7 +23,7 @@ struct Links {
 
     static u32 slot(u32 i) { return i < kFog - first ? first + i : kOther + i - (kFog - first); }
     u32 find(u32 usage, u32 index) const {
-        if (usage == Position || usage == PositionT) return index ? kNoLink : 0;
+        if (usage == Position || usage == PositionT) return index ? u32(kNoLink) : 0u;
         if (usage == Color && index < 2) return kColor + index;
         if (usage == TexCoord && index < 8) return kTexCoord + index;
         if (usage == Fog && !index) return kFog;

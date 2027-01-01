@@ -24,6 +24,9 @@ int main() {
     assert(after.add(TexCoord, 8) == original);
     assert(after.find(TexCoord, 7) == kTexCoord + 7);
     assert(after.find(Position, 0) == 0);
+    assert(after.find(Position, 1) == kNoLink);
+    assert(after.find(PositionT, 0) == 0);
+    assert(after.find(PositionT, 1) == kNoLink);
     assert(after.find(Fog, 0) == kFog);
     assert(after.find(PointSize, 0) == kSize);
 
