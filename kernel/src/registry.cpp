@@ -1222,9 +1222,11 @@ static void fix_service(RegNode& n) {
         strip_builtin_dependencies(v.data);
         // These end without the resource policies and the events that others give out, which always run on Windows or start when
         // somebody looks for their interface. Here they run only when they are needed.
+        // The Task Scheduler asks the User Manager who is logged on before it starts a task of the user; as a service it is not
+        // the one that starts it (alpc_user_manager), and the task never ran (0x41303).
         const std::u16string who = upcase(n.name);
         const std::u16string_view more = who == u"BITS"       ? std::u16string_view(u"BrokerInfrastructure\0UserManager\0", 33)
-                                         : who == u"SCHEDULE" ? std::u16string_view(u"BrokerInfrastructure\0SystemEventsBroker\0TimeBrokerSvc\0", 54)
+                                         : who == u"SCHEDULE" ? std::u16string_view(u"BrokerInfrastructure\0SystemEventsBroker\0TimeBrokerSvc\0UserManager\0", 66)
                                                               : std::u16string_view();
         auto* p = reinterpret_cast<const u8*>(more.data());
         v.data.insert(v.data.begin(), p, p + more.size() * 2);
