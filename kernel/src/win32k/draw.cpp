@@ -150,20 +150,53 @@ bool clipped_out(const Dc& d, i32 x, i32 y) {
     return true;
 }
 
+// Of the steps from..to, those that leave `at + dir * step` in lo..hi-1.
+static void steps_inside(i64 at, i64 dir, i64 lo, i64 hi, i64& from, i64& to) {
+    from = std::max(from, dir > 0 ? lo - at : at - hi + 1);
+    to = std::min(to, dir > 0 ? hi - 1 - at : at - lo);
+}
+
+// Bresenham's line, each point from where it is in the line and not from the one before: step m along the longer side, of
+// `along` steps, is (2 * across * m + along) / (2 * along) steps along the shorter one, rounded down. So only the steps that can be seen
+// are walked, and they are the same points as when all are. A program may give ends that are 2^32 apart, and the whole session waits.
 void draw_line(Dc& d, i32 x0, i32 y0, i32 x1, i32 y1, u32 pixel) {
     if (!d.surface) return;
     Bitmap& bm = *d.surface;
-    Rect done = intersect(Rect{std::min(x0, x1), std::min(y0, y1), std::max(x0, x1) + 1, std::max(y0, y1) + 1}, dc_bounds(d));
-    i32 dx = std::abs(x1 - x0), dy = -std::abs(y1 - y0);
-    i32 sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
+    const Rect in = intersect(dc_bounds(d), Rect{0, 0, bm.width, bm.height});
+    if (in.empty()) return;
+    using u128 = unsigned __int128;
+    const i64 dx = std::abs(i64(x1) - x0), dy = std::abs(i64(y1) - y0);
+    const i64 sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    const bool steep = dy > dx;
+    const i64 along = steep ? dy : dx, across = steep ? dx : dy;
     // The end point is not drawn, as GDI does.
-    while (x0 != x1 || y0 != y1) {
-        if (!clipped_out(d, x0, y0)) bm.row(y0)[x0] = pixel;
-        i32 e2 = 2 * err;
-        if (e2 >= dy) { err += dy; x0 += sx; }
-        if (e2 <= dx) { err += dx; y0 += sy; }
+    i64 from = 0, to = along - 1, across_from = 0, across_to = across;
+    if (steep) steps_inside(y0, sy, in.top, in.bottom, from, to), steps_inside(x0, sx, in.left, in.right, across_from, across_to);
+    else steps_inside(x0, sx, in.left, in.right, from, to), steps_inside(y0, sy, in.top, in.bottom, across_from, across_to);
+    if (across_from > across_to) return;
+    // The first step that is n along the shorter side; n and `across` are more than 0 where it is asked.
+    auto first = [&](i64 n) { return static_cast<i64>((u128(2 * along) * u128(n) - u128(along) + u128(2 * across - 1)) / u128(2 * across)); };
+    if (across_from > 0) from = std::max(from, first(across_from));
+    if (across_to < across) to = std::min(to, first(across_to + 1) - 1);
+    if (from > to) return;
+    const u128 at = u128(2 * across) * u128(from) + u128(along);
+    i64 n = static_cast<i64>(at / u128(2 * along)), rest = static_cast<i64>(at % u128(2 * along));
+    auto point = [&](i64 m, i32& x, i32& y) {
+        x = static_cast<i32>(x0 + sx * (steep ? n : m));
+        y = static_cast<i32>(y0 + sy * (steep ? m : n));
+    };
+    const bool one = d.clips.size() == 1;  // then all of `in` is to be drawn on
+    i32 x, y;
+    point(from, x, y);
+    Rect done{x, y, x + 1, y + 1};
+    for (i64 m = from;; ++m) {
+        point(m, x, y);
+        if (one || !clipped_out(d, x, y)) bm.row(y)[x] = pixel;
+        if (m == to) break;
+        rest += 2 * across;
+        if (rest >= 2 * along) rest -= 2 * along, ++n;
     }
-    touched(d, done);
+    touched(d, unite(done, Rect{x, y, x + 1, y + 1}));
 }
 
 void world_scale(const Dc& d, float& x, float& y) {

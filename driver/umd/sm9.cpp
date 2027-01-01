@@ -5,26 +5,8 @@
 
 #include <algorithm>
 #include <functional>
-#include <mutex>
 
 namespace sm9 {
-
-u32 link(u32 usage, u32 index) {
-    if (usage == Position || usage == PositionT) return index ? kNoLink : 0;
-    if (usage == Color && index < 2) return kColor + index;
-    if (usage == TexCoord && index < 16) return kTexCoord + index;
-    if (usage == Fog && !index) return kFog;
-    if (usage == PointSize && !index) return kSize;
-    static std::mutex mu;
-    static std::vector<u32> seen;
-    std::lock_guard l(mu);
-    const u32 what = usage << 8 | index;
-    for (size_t i = 0; i < seen.size(); ++i)
-        if (seen[i] == what) return kOther + u32(i);
-    if (seen.size() == kClip - kOther) return kNoLink;
-    seen.push_back(what);
-    return kOther + u32(seen.size()) - 1;
-}
 
 namespace {
 
@@ -272,7 +254,7 @@ bool scan(const u32* code, u32 words, Shader& s) {
             if (k == rSAMPLER) s.samplers |= 1u << n;
             else if (k == rINPUT && !s.pixel) s.inputs.push_back({u8(usage), u8(index), u8(n)});
             else if (s.version >= 0x300 && k != rMISC)
-                if (const u32 l = link(usage, index); l != kNoLink) (s.pixel ? s.reads : s.writes) |= 1u << l;
+                if (const u32 l = s.links.add(usage, index); l != kNoLink) (s.pixel ? s.reads : s.writes) |= 1u << l;
             if (s.pixel && s.version < 0x300) use(i.p[1], false);
             continue;
         }
@@ -364,7 +346,7 @@ private:
             Instruction i;
             for (u32 at = 1; fetch(s_, at, i); at = i.next)
                 if (i.op == oDCL && type9(i.p[1]) == rOUTPUT) {
-                    const u32 l = link(i.p[0] & 0x1F, i.p[0] >> 16 & 0xF);
+                    const u32 l = vk_->links.find(i.p[0] & 0x1F, i.p[0] >> 16 & 0xF);
                     // Several values can be in one register: each is then told apart by its mask.
                     parts_.push_back({num9(i.p[1]), i.p[1] >> 16 & 0xF, l});
                 }
@@ -442,7 +424,7 @@ private:
         if (s_.version >= 0x300) {
             for (u32 at = 1; fetch(s_, at, i); at = i.next)
                 if (i.op == oDCL && type9(i.p[1]) == rINPUT) {
-                    const u32 l = link(i.p[0] & 0x1F, i.p[0] >> 16 & 0xF);
+                    const u32 l = s_.links.find(i.p[0] & 0x1F, i.p[0] >> 16 & 0xF);
                     of[num9(i.p[1])].push_back({0, i.p[1] >> 16 & 0xF, l});
                 }
         }

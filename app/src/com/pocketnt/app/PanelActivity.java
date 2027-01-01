@@ -23,6 +23,8 @@ import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -44,6 +46,7 @@ import java.io.IOException;
 abstract class PanelActivity extends Activity implements Link.Listener {
     protected Session session;
     protected PanelView panel;
+    private SurfaceView surface;  // shows the frame behind the panel, where that is switched on
     protected FrameLayout bar;
     private LinearLayout barPages;
     private TextView barClose;
@@ -615,6 +618,72 @@ abstract class PanelActivity extends Activity implements Link.Listener {
 
     // ---- The panel ----
 
+    /** Only the desktop has a Surface. Other windows always draw bitmaps. */
+    protected boolean surfaceFrames() {
+        return false;
+    }
+
+    private SurfaceBinding binding;
+    private final class SurfaceBinding implements SurfaceHolder.Callback {
+        private final Object owner = new Object();
+        private Link attached;
+        private android.view.Surface ready;
+
+        @Override
+        public void surfaceCreated(SurfaceHolder h) {
+            ready = h.getSurface();
+            if (this == binding) attachSurface();
+        }
+
+        @Override
+        public void surfaceChanged(SurfaceHolder h, int format, int width, int height) { }
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder h) {
+            ready = null;
+            bind(null);
+        }
+
+        void bind(Link next) {
+            if (attached == next) return;
+            if (attached != null) attached.noSurface(owner);
+            attached = next;
+            if (next != null) next.surface(owner, ready);
+        }
+    }
+
+    private void addSurface(FrameLayout frame) {
+        if (binding != null) binding.bind(null);
+        binding = new SurfaceBinding();
+        surface = new SurfaceView(this);
+        surface.getHolder().setFormat(android.graphics.PixelFormat.RGBX_8888);
+        surface.getHolder().addCallback(binding);
+        surface.setVisibility(View.INVISIBLE);
+        frame.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        panel.overSurface(this::placeSurface);
+    }
+
+    /** Keep drawing bitmaps until a usable Surface exists. Never wait for a Surface frame to make it visible. */
+    protected void attachSurface() {
+        if (binding == null || panel == null) return;
+        boolean enabled = surfaceFrames() && !panel.isExternalTouchpad();
+        surface.setVisibility(enabled ? View.VISIBLE : View.INVISIBLE);
+        binding.bind(enabled && binding.ready != null ? link() : null);
+    }
+
+    private final android.graphics.RectF surfaceAt = new android.graphics.RectF();
+    private final Rect surfaceClip = new Rect();
+
+    private void placeSurface(android.graphics.RectF where) {
+        if (binding == null || binding.attached == null) return;
+        surfaceAt.set(where);
+        surfaceAt.offset(panel.getLeft(), panel.getTop());
+        surfaceClip.set(panel.getLeft(), panel.getTop(), panel.getRight(), panel.getBottom());
+        binding.attached.place(binding.owner, surfaceAt, surfaceClip);
+    }
+
+    // ---- The panel (continued) ----
+
     protected void showPanel() {
         captureKeys();
         FrameLayout frame = new FrameLayout(this);
@@ -627,6 +696,7 @@ abstract class PanelActivity extends Activity implements Link.Listener {
         panel.setZoomable(savedZoom());
         panel.setThreeFingerMenu(savedThreeFingerMenu());
         panel.setFingerDraws(savedFingerDraws());
+        if (this instanceof MainActivity && FramePixels.AVAILABLE) addSurface(frame);
         frame.addView(panel, new FrameLayout.LayoutParams(-1, -1));
         addExternalBar(frame);
         shortcuts = new LinearLayout(this);
@@ -1136,6 +1206,7 @@ abstract class PanelActivity extends Activity implements Link.Listener {
             panel.showKeyboard(false);
         }
         panel.setExternalTouchpad(active, name, w, h, session.external());
+        attachSurface();
         placePanel(beside);
         if (externalBar != null) {
             externalBar.setVisibility(active ? View.VISIBLE : View.GONE);

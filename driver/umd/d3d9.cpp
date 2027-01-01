@@ -179,7 +179,7 @@ struct Texture9 {
     Slice memory;                        // a buffer's; of a texture that is locked, all its levels
     u32 busy = 0, written = 0;           // the last submission that reads a buffer, and that writes to it
     std::vector<u8> fresh;               // by subresource: `memory` has what the image has
-    LockArgs locked{};
+    std::vector<LockArgs> locked;        // by subresource: how it was locked last. Several can be locked at a time
     std::vector<ViewOf> views, targets, singles;  // of all; to draw on; of one subresource
     Texture9* plain = nullptr;           // one sample, in a format that can be shown
     Surface* surface = nullptr;
@@ -222,12 +222,24 @@ struct Layout9 { const Shader9* shader; u32 divider[16]; u32 id; u8 kinds[16]; u
 struct Decl9 {
     std::vector<D3DVERTEXELEMENT9> elements;
     bool transformed = false;
-    std::vector<sm9::Passed> passed;     // of vertices in window coordinates
-    std::map<std::pair<u32, u32>, u32> shaders;  // for those, by what the pixel shader reads and which coordinates each stage has
+    std::map<std::pair<std::pair<u32, u32>, sm9::Links>, u32> shaders;  // transformed vertices: registers, coordinates and semantics
     std::vector<Layout9> layouts;
 };
 struct Query9 { u32 id, kind, serial; Slice result; bool ended; };
 struct Stream9 { Texture9* buffer; const u8* memory; u32 offset, stride, divider; };
+
+// What a state is, after its number in its command: the words of the largest of these commands (BlendCmd) fit.
+constexpr u32 kStateWords = 72;
+struct StateKey {
+    u32 n, v[kStateWords];
+    // As vectors of words compare: the shorter is less when one begins with the other.
+    bool operator<(const StateKey& o) const {
+        const u32 both = n < o.n ? n : o.n;
+        for (u32 i = 0; i < both; ++i)
+            if (v[i] != o.v[i]) return v[i] < o.v[i];
+        return n < o.n;
+    }
+};
 
 enum : u32 { DTargets = 1, DShaders = 2, DRaster = 4, DDepth = 8, DBlend = 16, DView = 32, DTextures = 64, DSamplers = 128, DVertexConstants = 256, DPixelConstants = 512, DVertexOwn = 1024, DPixelOwn = 2048, DAll = 0xFFF };
 enum StageNumber { PS, VS, GS };
@@ -276,7 +288,7 @@ struct Device9 {
     u32 buffers[3][2] = {};              // for the constants of each stage: the program's, and ours
     u32 stream_buffer = 0, more_streams[16] = {}, index_buffer = 0, quad_buffer = 0;
     u32 quad_shaders[2] = {}, quad_samplers[2] = {}, quad_states[3] = {};
-    std::map<std::vector<u32>, u32> blends, depths, rasters, samplers;
+    std::map<StateKey, u32> blends, depths, rasters, samplers;
     std::map<u32, u32> geometry;
     u32 black[3] = {};                   // what no texture reads as
     u32 black_images[3] = {};
@@ -618,6 +630,8 @@ HRESULT WINAPI lock(HANDLE h, LockArgs* a) {
         if (!t.memory) return E_OUTOFMEMORY;
         t.fresh.assign(t.mips * t.layers, 0);
     }
+    if (a->sub >= t.fresh.size()) return E_INVALIDARG;
+    if (t.locked.size() != t.fresh.size()) t.locked.assign(t.fresh.size(), LockArgs{});
     const auto p = t.part(a->sub);
     const bool part = a->flags & (LArea | LBox);
     if (!(a->flags & LDiscard) && (!t.fresh[a->sub] || t.shared) && !(a->flags & LWriteOnly && part)) {
@@ -631,16 +645,16 @@ HRESULT WINAPI lock(HANDLE h, LockArgs* a) {
               z = a->flags & LBox ? a->box.front : 0;
     a->data = u.c.at(t.memory) + p.offset + z * p.slice + y / f.block * p.row + x / f.block * f.bytes;
     a->row = p.row, a->slice = p.slice;
-    t.locked = *a;
+    t.locked[a->sub] = *a;
     return S_OK;
 }
 HRESULT WINAPI unlock(HANDLE h, const UnlockArgs* a) {
     Texture9& t = *tex(a->resource);
-    if (t.system || t.buffer || !t.memory || t.locked.flags & LReadOnly) return S_OK;
+    if (t.system || t.buffer || !t.memory || a->sub >= t.locked.size() || t.locked[a->sub].flags & LReadOnly) return S_OK;
     Use u(h);
     const auto p = t.part(a->sub);
     const auto f = format_info(t.form->dxgi);
-    const auto& l = t.locked;
+    const auto& l = t.locked[a->sub];
     Part3 b{0, 0, 0, p.w, p.h, p.d};
     if (l.flags & LBox) b = {l.box.left, l.box.top, l.box.front, l.box.right - l.box.left, l.box.bottom - l.box.top, l.box.back - l.box.front};
     else if (l.flags & LArea) b = {u32(l.area.left), u32(l.area.top), 0, u32(l.area.right - l.area.left), u32(l.area.bottom - l.area.top), 1};
@@ -723,9 +737,6 @@ HRESULT WINAPI create_decl(HANDLE, DeclArgs* a, const D3DVERTEXELEMENT9* e) {
         d->elements.push_back(e[i]);
         if (e[i].Usage == D3DDECLUSAGE_POSITIONT) d->transformed = true;
     }
-    if (d->transformed)
-        for (size_t i = 0; i < d->elements.size() && i < 16; ++i)
-            if (const u32 to = sm9::link(d->elements[i].Usage, d->elements[i].UsageIndex); to != sm9::kNoLink) d->passed.push_back({u8(i), u8(to), element_of(d->elements[i].Type).kind});
     a->decl = d;
     return S_OK;
 }
@@ -750,7 +761,9 @@ template <int Vertex>
 HRESULT WINAPI set_constants(HANDLE h, const ConstArgs* a, const float* f) {
     Device9& d = dev(h);
     if (a->first >= 256) return S_OK;
-    memcpy(d.constants[Vertex][a->first], f, min_u(a->count, 256 - a->first) * 16);
+    const u32 bytes = min_u(a->count, 256 - a->first) * 16;
+    if (!memcmp(d.constants[Vertex][a->first], f, bytes)) return S_OK;
+    memcpy(d.constants[Vertex][a->first], f, bytes);
     d.dirty |= Vertex ? DVertexConstants : DPixelConstants;
     return S_OK;
 }
@@ -822,13 +835,14 @@ HRESULT WINAPI set_texture(HANDLE h, UINT stage, HANDLE t) {
 }
 HRESULT WINAPI set_target(HANDLE h, const TargetArgs* a) {
     Device9& d = dev(h);
-    if (a->index >= 4) return S_OK;
+    if (a->index >= 4 || (d.targets[a->index] == tex(a->resource) && d.target_subs[a->index] == a->sub)) return S_OK;
     d.targets[a->index] = tex(a->resource), d.target_subs[a->index] = a->sub;
     d.dirty |= DTargets | DBlend | DTextures;
     return S_OK;
 }
 HRESULT WINAPI set_depth(HANDLE h, const HANDLE* a) {
     Device9& d = dev(h);
+    if (d.depth == tex(*a)) return S_OK;
     d.depth = tex(*a);
     d.dirty |= DTargets | DRaster;
     return S_OK;
@@ -861,18 +875,21 @@ HRESULT WINAPI set_index_memory(HANDLE h, UINT size, const void* memory) {
 }
 HRESULT WINAPI set_viewport(HANDLE h, const ViewportArgs* a) {
     Device9& d = dev(h);
+    if (!memcmp(&d.viewport, a, sizeof *a)) return S_OK;
     d.viewport = *a;
     d.dirty |= DView | DVertexOwn;
     return S_OK;
 }
 HRESULT WINAPI set_range(HANDLE h, const RangeArgs* a) {
     Device9& d = dev(h);
+    if (!memcmp(&d.range, a, sizeof *a)) return S_OK;
     d.range = *a;
     d.dirty |= DView;
     return S_OK;
 }
 HRESULT WINAPI set_scissor(HANDLE h, const RECT* a) {
     Device9& d = dev(h);
+    if (!memcmp(&d.scissor, a, sizeof *a)) return S_OK;
     d.scissor = *a;
     d.dirty |= DView;
     return S_OK;
@@ -886,7 +903,7 @@ HRESULT WINAPI set_winfo(HANDLE h, const float* a) {
 }
 HRESULT WINAPI set_plane(HANDLE h, const PlaneArgs* a) {
     Device9& d = dev(h);
-    if (a->index < 6) memcpy(d.planes[a->index], a->plane, 16), d.dirty |= DVertexOwn;
+    if (a->index < 6 && memcmp(d.planes[a->index], a->plane, 16)) memcpy(d.planes[a->index], a->plane, 16), d.dirty |= DVertexOwn;
     return S_OK;
 }
 
@@ -961,12 +978,15 @@ void set_blend(Use& u, u32 id, u32 mask, u32 factor) {
 }
 // A state as an object of the GPU's: each is made once.
 template <typename T>
-u32 state(Use& u, std::map<std::vector<u32>, u32>& all, Op op, int table, const T& is) {
+u32 state(Use& u, std::map<StateKey, u32>& all, Op op, int table, const T& is) {
     const u32 n = (sizeof(T) - sizeof(Command)) / 4 - 1;
-    std::vector<u32> key(n);
-    memcpy(key.data(), &is.id + 1, n * 4);
-    auto [i, fresh] = all.try_emplace(std::move(key));
-    if (!fresh) return i->second;
+    static_assert((sizeof(T) - sizeof(Command)) / 4 - 1 <= kStateWords, "a state's key is too short");
+    StateKey key{};
+    key.n = n;
+    memcpy(key.v, &is.id + 1, n * 4);
+    const auto found = all.find(key);  // nothing is allocated for a state that is there already
+    if (found != all.end()) return found->second;
+    auto [i, fresh] = all.try_emplace(key);
     i->second = u.c.new_id(table);
     auto& k = u.add<T>(op);
     memcpy(static_cast<void*>(&k.id + 1), &is.id + 1, n * 4);
@@ -1142,7 +1162,7 @@ const Layout9* layout_of(Use& u) {
         if (divider[v.Stream]) l.instanced |= 1u << v.Stream;
     };
     if (!s) {
-        for (auto& p : x.passed) add(x.elements[p.reg], p.reg);
+        for (u32 i = 0; i < x.elements.size() && i < 16; ++i) add(x.elements[i], i);
     } else {
         for (auto& i : s->s.inputs)
             for (auto& v : x.elements)
@@ -1203,10 +1223,14 @@ bool prepare(Use& u, u32 type, const Layout9*& layout) {
             // Any stage's coordinates can be any of the vertices'.
             u32 sets = 0;
             for (u32 i = 0; i < 8; ++i) sets |= (d.stage[i][TCoordinates] & 7) << i * 4;
-            auto [v, fresh] = d.decl->shaders.try_emplace({linked, sets});
+            auto [v, fresh] = d.decl->shaders.try_emplace({{linked, sets}, ps->s.links});
             if (fresh) {
                 std::vector<sm9::Passed> in;
-                for (auto& p : d.decl->passed) {
+                for (u32 reg = 0; reg < d.decl->elements.size() && reg < 16; ++reg) {
+                    const auto& e = d.decl->elements[reg];
+                    const u32 to = ps->s.links.find(e.Usage, e.UsageIndex);
+                    if (to == sm9::kNoLink) continue;
+                    const sm9::Passed p{u8(reg), u8(to), element_of(e.Type).kind};
                     if (p.to < sm9::kTexCoord || p.to >= sm9::kTexCoord + 8) in.push_back(p);
                     for (u32 i = 0; i < 8; ++i)
                         if (p.to == sm9::kTexCoord + (sets >> i * 4 & 7)) in.push_back({p.reg, u8(sm9::kTexCoord + i), p.kind});
@@ -1215,8 +1239,8 @@ bool prepare(Use& u, u32 type, const Layout9*& layout) {
             }
             set_shader(u, VS, v->second);
         } else {
-            sm9::VertexKey q;
-            memset(static_cast<void*>(&q), 0, sizeof q);
+            sm9::VertexKey q{};
+            q.links = ps->s.links;
             q.want = linked, q.planes = planes;
             memcpy(q.kinds, layout->kinds, sizeof q.kinds);
             auto [v, fresh] = d.vs->vertex.try_emplace(q);

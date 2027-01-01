@@ -221,7 +221,7 @@ bool DrawnCaret::position(const u32* px, i32 stride, i32 height, Rect& at, Rect&
     State& s = *s_;
     const Input& input = input_state();
     // The caret may show for a moment before all is selected.
-    if (!s.band && s.window && (s.looking || s.found) && now_ms() - s.click < kLook && !s.again && px && !s.first.at.empty() && s.first.at.right < stride && cursor_shape(input.cursor) == IBEAM &&
+    if (!s.band && s.window && (s.looking || s.found) && now_ms() - s.click < kLook && !s.again && px && !s.first.at.empty() && s.first.at.right < stride && s.first.at.bottom <= height && cursor_shape(input.cursor) == IBEAM &&
         std::abs(input.x - s.x) <= dp(4) && std::abs(input.y - s.y) <= dp(4)) {
         auto is = [&](i32 y) { return px + size_t(y) * stride; };
         if (Rect r = selected([&](i32 y) { return s.first.row(y); }, is, s.first.at, s.y); !r.empty()) {

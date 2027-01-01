@@ -155,12 +155,14 @@ if command -v zig >/dev/null; then
     guest pipewhole
     guest screen9 -ld3d9 -luser32 -lgdi32
     guest draw9 -ld3d9 -ld3dcompiler_47 -luser32
+    guest d3d9_locks -ld3d9 -ld3dcompiler_47 -luser32
     guest pipegaps
     guest pipenowait
     guest extendview
     guest handedpipe -municode
     guest codedata
     guest dibs -luser32 -lgdi32 -lcomctl32
+    guest gdi_edges -lgdi32 -luser32
     guest gpu -ld3d11 -ld3dcompiler_47 -ldxguid
     guest profile -luserenv -ladvapi32
     guest answers -lws2_32 -luser32 -lgdi32 -lpdh -lntdll
@@ -179,6 +181,7 @@ if command -v zig >/dev/null; then
     guest gl_43 -lopengl32 -lgdi32 -luser32
     guest gl_late -lgdi32 -luser32
     guest gl_cache -lopengl32 -lgdi32 -luser32
+    guest gl_edges -lopengl32 -lgdi32 -luser32
     guest vk_draw
     guest workgroup -lnetapi32
     guest clock -lapi-ms-win-core-realtime-l1-1-1

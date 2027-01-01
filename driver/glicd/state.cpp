@@ -267,7 +267,7 @@ int value(Context& c, GLenum what, double* v) {
         {GL_TEXTURE_BINDING_2D_ARRAY, 5}, {GL_TEXTURE_BINDING_RECTANGLE, 6}, {GL_TEXTURE_BINDING_BUFFER, 7}, {GL_TEXTURE_BINDING_2D_MULTISAMPLE, 8}, {GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY, 9}};
     for (auto& t : textures) if (t.what == what) return *v = c.units[c.unit].name[t.slot], 1;
     if (const int n = old_value(c, what, v)) return n;
-    if (auto i = c.on.find(what); i != c.on.end()) return *v = i->second, 1;
+    if (const bool* on = c.on.find(what)) return *v = *on, 1;
     say("[pntgl] glGet: %04x is not known", what);
     return c.fail(GL_INVALID_ENUM), 0;
 }

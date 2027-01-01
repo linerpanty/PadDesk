@@ -20,8 +20,16 @@ import java.util.List;
  */
 final class Kept {
     private static final String MORE = "https://pocketnt.com/docs/use#when-android-ends-windows";
+    // docs/use.md in this repository: the heading "Android が Windows を終了するとき".
+    private static final String PAD_MORE = "/blob/main/docs/use.md"
+            + "#android-%E3%81%8C-windows-%E3%82%92%E7%B5%82%E4%BA%86%E3%81%99%E3%82%8B%E3%81%A8%E3%81%8D";
 
     private Kept() { }
+
+    /** PadDesk has its own guide: upstream's site describes another app. */
+    private static String more(Activity a) {
+        return About.padDesk(a) ? About.source(a) + PAD_MORE : MORE;
+    }
 
     static void show(Activity a) {
         List<CharSequence> names = new ArrayList<>();
@@ -44,7 +52,7 @@ final class Kept {
         names.add(MainActivity.twoLines(a.getString(R.string.kept_battery), a.getString(R.string.kept_battery_about)));
         does.add(() -> open(a, new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.getPackageName(), null))));
         names.add(a.getString(R.string.kept_more));
-        does.add(() -> Help.open(a, MORE));
+        does.add(() -> Help.open(a, more(a)));
         AlertDialog d = new AlertDialog.Builder(a).setTitle(R.string.kept_title)
                 .setItems(names.toArray(new CharSequence[0]), null)
                 .setNegativeButton(R.string.close, null).show();
@@ -56,7 +64,7 @@ final class Kept {
         try {
             a.startActivity(i);
         } catch (ActivityNotFoundException | SecurityException e) {
-            Help.open(a, MORE);
+            Help.open(a, more(a));
         }
     }
 }

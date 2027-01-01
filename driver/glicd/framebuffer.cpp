@@ -202,24 +202,35 @@ bool read_back(Device& d, ID3D11Resource* from, UINT sub, int depth_at, const Te
     from->GetType(&kind);
     Com<ID3D11Resource> copy;
     D3D11_MAPPED_SUBRESOURCE m;
+    // Only what is asked for and there.
+    const int left = std::max(0, -x), right = std::min(w, size_x - x), low = std::max(0, -y), high = std::min(h, size_y - y);
+    if (left >= right || low >= high) return true;
+    // A part of its own is copied where Direct3D allows one: not of depths, of several samples or of blocks.
+    bool part = !f->depth() && !f->block && (right - left < size_x || high - low < size_y);
+    if (part && kind == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+        D3D11_TEXTURE2D_DESC t;
+        static_cast<ID3D11Texture2D*>(from)->GetDesc(&t);
+        part = t.SampleDesc.Count == 1;
+    }
+    // The copy's first pixel in the picture, and its size.
+    const int at_x = part ? x + left : 0, at_y = part ? y + low : 0, copy_w = part ? right - left : size_x, copy_h = part ? high - low : size_y;
     if (kind == D3D11_RESOURCE_DIMENSION_TEXTURE1D) {
-        const D3D11_TEXTURE1D_DESC t{UINT(size_x), 1, 1, f->resource, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+        const D3D11_TEXTURE1D_DESC t{UINT(copy_w), 1, 1, f->resource, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
         if (FAILED(d.device->CreateTexture1D(&t, nullptr, reinterpret_cast<ID3D11Texture1D**>(copy.put())))) return false;
     } else if (kind == D3D11_RESOURCE_DIMENSION_TEXTURE3D) {
-        const D3D11_TEXTURE3D_DESC t{UINT(size_x), UINT(size_y), 1, 1, f->resource, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+        const D3D11_TEXTURE3D_DESC t{UINT(copy_w), UINT(copy_h), 1, 1, f->resource, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
         if (FAILED(d.device->CreateTexture3D(&t, nullptr, reinterpret_cast<ID3D11Texture3D**>(copy.put())))) return false;
     } else {
-        const D3D11_TEXTURE2D_DESC t{UINT(size_x), UINT(size_y), 1, 1, f->resource, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+        const D3D11_TEXTURE2D_DESC t{UINT(copy_w), UINT(copy_h), 1, 1, f->resource, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
         if (FAILED(d.device->CreateTexture2D(&t, nullptr, reinterpret_cast<ID3D11Texture2D**>(copy.put())))) return false;
     }
-    const D3D11_BOX all{0, 0, UINT(depth_at), UINT(size_x), UINT(size_y), UINT(depth_at) + 1};
-    d.context->CopySubresourceRegion(copy.get(), 0, 0, 0, 0, from, sub, kind == D3D11_RESOURCE_DIMENSION_TEXTURE3D ? &all : nullptr);
+    const D3D11_BOX box{UINT(at_x), UINT(at_y), UINT(depth_at), UINT(at_x + copy_w), UINT(at_y + copy_h), UINT(depth_at) + 1};
+    d.context->CopySubresourceRegion(copy.get(), 0, 0, 0, 0, from, sub, part || kind == D3D11_RESOURCE_DIMENSION_TEXTURE3D ? &box : nullptr);
     if (FAILED(d.context->Map(copy.get(), 0, D3D11_MAP_READ, 0, &m))) return false;
     const Pixels own{f->format, f->type};
     const int bytes = pixel_bytes(own.format, own.type), step = pixel_bytes(as.format, as.type);
-    const int left = std::max(0, -x), right = std::min(w, size_x - x);
-    for (int j = std::max(0, -y); j < h && y + j < size_y && left < right; ++j)
-        convert(own, static_cast<u_char*>(m.pData) + size_t(y + j) * m.RowPitch + size_t(x + left) * bytes, as, to + row * j + size_t(left) * step, right - left, GL_RGBA);
+    for (int j = low; j < high; ++j)
+        convert(own, static_cast<u_char*>(m.pData) + size_t(y + j - at_y) * m.RowPitch + size_t(x + left - at_x) * bytes, as, to + row * j + size_t(left) * step, right - left, GL_RGBA);
     d.context->Unmap(copy.get(), 0);
     return true;
 }
@@ -257,14 +268,107 @@ void APIENTRY ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, 
     if (!read_back(d, s.resource, s.sub(), s.depth_at(), s.f, x, y, w, h, s.w, s.h, {format, type}, p, row)) c->fail(GL_OUT_OF_MEMORY);
 }
 
+// One color on a rectangle of what is drawn on, for the parts of the pixels that the mask names: drawn, where Direct3D's clearing cannot do it.
+// Of a picture with layers, only the first one.
+void fill(Context& c, Device& d, ID3D11RenderTargetView* to, const float v[4], const D3D11_RECT& r, const bool mask[4]) {
+    // Never freed: when a process ends, it is too late for Direct3D.
+    static auto& color = *new Com<ID3D11Buffer>;
+    static auto& plain = *new Com<ID3D11RasterizerState>;
+    static auto* const masks = new Com<ID3D11BlendState>[16];
+    static auto* const shaders = new Com<ID3D11PixelShader>[3];  // for numbers, whole ones, and whole ones from 0
+    static auto& of = *new Com<ID3D11Device>;
+    if (of.get() != d.device.get()) {
+        of = d.device;
+        const D3D11_BUFFER_DESC p{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+        d.device->CreateBuffer(&p, nullptr, color.put());
+        D3D11_RASTERIZER_DESC s{};
+        s.FillMode = D3D11_FILL_SOLID, s.CullMode = D3D11_CULL_NONE, s.ScissorEnable = TRUE;
+        d.device->CreateRasterizerState(&s, plain.put());
+        for (UINT k = 0; k < 16; ++k) {
+            D3D11_BLEND_DESC b{};
+            b.RenderTarget[0].SrcBlend = b.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE, b.RenderTarget[0].DestBlend = b.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+            b.RenderTarget[0].BlendOp = b.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD, b.RenderTarget[0].RenderTargetWriteMask = UINT8(k);
+            d.device->CreateBlendState(&b, masks[k].put());
+        }
+        static const char text[] =
+            "cbuffer Color : register(b0) { float4 color; }\n"
+            "float4 numbers(float4 at : SV_Position) : SV_Target { return color; }\n"
+            "int4 whole(float4 at : SV_Position) : SV_Target { return int4(color); }\n"
+            "uint4 counted(float4 at : SV_Position) : SV_Target { return uint4(color); }\n";
+        static const char* const names[3] = {"numbers", "whole", "counted"};
+        for (int k = 0; k < 3; ++k) {
+            std::string errors;
+            const Com<ID3DBlob> code = compile(text, names[k], "ps_4_0", &errors);
+            shaders[k].reset();
+            if (!code || FAILED(d.device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shaders[k].put()))) say("[pntgl] no shader to clear with: %s", errors.c_str());
+        }
+    }
+    D3D11_RENDER_TARGET_VIEW_DESC about;
+    to->GetDesc(&about);
+    int kind = 0;
+    switch (about.Format) {
+    case DXGI_FORMAT_R32G32B32A32_SINT: case DXGI_FORMAT_R32G32B32_SINT: case DXGI_FORMAT_R16G16B16A16_SINT: case DXGI_FORMAT_R32G32_SINT: case DXGI_FORMAT_R8G8B8A8_SINT:
+    case DXGI_FORMAT_R16G16_SINT: case DXGI_FORMAT_R32_SINT: case DXGI_FORMAT_R8G8_SINT: case DXGI_FORMAT_R16_SINT: case DXGI_FORMAT_R8_SINT: kind = 1; break;
+    case DXGI_FORMAT_R32G32B32A32_UINT: case DXGI_FORMAT_R32G32B32_UINT: case DXGI_FORMAT_R16G16B16A16_UINT: case DXGI_FORMAT_R32G32_UINT: case DXGI_FORMAT_R10G10B10A2_UINT:
+    case DXGI_FORMAT_R8G8B8A8_UINT: case DXGI_FORMAT_R16G16_UINT: case DXGI_FORMAT_R32_UINT: case DXGI_FORMAT_R8G8_UINT: case DXGI_FORMAT_R16_UINT: case DXGI_FORMAT_R8_UINT: kind = 2; break;
+    default: break;
+    }
+    if (!shaders[kind] || !color) return;
+    ID3D11DeviceContext& x = *d.context.get();
+    x.UpdateSubresource(color.get(), 0, nullptr, v, 0, 0);
+    x.OMSetRenderTargets(1, &to, nullptr);
+    x.OMSetBlendState(masks[(mask[0] ? 1 : 0) | (mask[1] ? 2 : 0) | (mask[2] ? 4 : 0) | (mask[3] ? 8 : 0)].get(), nullptr, ~0u);
+    x.OMSetDepthStencilState(nullptr, 0);  // no depths are there
+    x.RSSetState(plain.get());
+    // The triangle covers all that a texture can have.
+    const D3D11_VIEWPORT port{0, 0, 16384, 16384, 0, 1};
+    x.RSSetViewports(1, &port);
+    x.RSSetScissorRects(1, &r);
+    x.IASetInputLayout(nullptr);
+    x.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    x.VSSetShader(d.over_all.get(), nullptr, 0);
+    x.GSSetShader(nullptr, nullptr, 0);
+    x.PSSetShader(shaders[kind].get(), nullptr, 0);
+    ID3D11Buffer* k = color.get();
+    x.PSSetConstantBuffers(0, 1, &k);
+    // A masked clear is not user geometry. Split the affected queries without
+    // synchronizing the CPU; query.cpp combines the segments on result retrieval.
+    Query* resume[4];
+    unsigned count = 0;
+    for (auto [target, name] : c.asking) {
+        if (!name || (target != GL_SAMPLES_PASSED && target != GL_ANY_SAMPLES_PASSED &&
+                      target != GL_ANY_SAMPLES_PASSED_CONSERVATIVE && target != GL_PRIMITIVES_GENERATED)) continue;
+        auto it = c.queries.find(name);
+        if (it == c.queries.end() || !it->second->active || it->second->target != target) continue;
+        Query& q = *it->second;
+        D3D11_QUERY_DESC desc;
+        q.first->GetDesc(&desc);
+        Com<ID3D11Query> next;
+        if (FAILED(d.device->CreateQuery(&desc, next.put()))) {
+            for (unsigned i = 0; i < count; ++i) x.Begin(resume[i]->first.get());
+            forget(d);
+            return c.fail(GL_OUT_OF_MEMORY);
+        }
+        x.End(q.first.get());
+        q.previous.push_back(std::move(q.first));
+        q.first = std::move(next);
+        resume[count++] = &q;
+    }
+    x.Draw(3, 0);
+    for (unsigned i = 0; i < count; ++i) x.Begin(resume[i]->first.get());
+    forget(d);
+}
+
 void clear_color(Context& c, Device& d, const Targets& t, int i, const float v[4]) {
     const bool* m = c.color_mask[i];
-    if (!t.color[i] || !m[0] || !m[1] || !m[2] || !m[3]) return;  // not yet: some of the parts only
-    if (!c.enabled(GL_SCISSOR_TEST)) return d.context->ClearRenderTargetView(t.color[i], v);
-    const D3D11_RECT r{std::max(c.scissor[0], 0), std::max(c.scissor[1], 0), std::min(c.scissor[0] + c.scissor[2], t.w), std::min(c.scissor[1] + c.scissor[3], t.h)};
+    if (!t.color[i] || !(m[0] || m[1] || m[2] || m[3])) return;
+    const bool all = m[0] && m[1] && m[2] && m[3];
+    D3D11_RECT r{0, 0, t.w, t.h};
+    if (c.enabled(GL_SCISSOR_TEST)) r = {std::max(c.scissor[0], 0), std::max(c.scissor[1], 0), std::min(c.scissor[0] + c.scissor[2], t.w), std::min(c.scissor[1] + c.scissor[3], t.h)};
     if (r.left >= r.right || r.top >= r.bottom) return;
-    if (r.left == 0 && r.top == 0 && r.right == t.w && r.bottom == t.h) d.context->ClearRenderTargetView(t.color[i], v);
-    else if (d.context1) d.context1->ClearView(t.color[i], v, &r, 1);
+    if (all && r.left == 0 && r.top == 0 && r.right == t.w && r.bottom == t.h) d.context->ClearRenderTargetView(t.color[i], v);
+    else if (all && d.context1) d.context1->ClearView(t.color[i], v, &r, 1);
+    else fill(c, d, t.color[i], v, r, m);
 }
 void clear_depth(Context& c, Device& d, const Targets& t, GLbitfield what, float depth, int stencil) {
     const UINT parts = (what & GL_DEPTH_BUFFER_BIT && c.depth_mask ? D3D11_CLEAR_DEPTH : 0) | (what & GL_STENCIL_BUFFER_BIT && c.stencil[0].write & 255 ? D3D11_CLEAR_STENCIL : 0);

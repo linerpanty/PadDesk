@@ -34,10 +34,13 @@ final class Help {
         does.add(() -> Kept.show(a));
         names.add(a.getString(R.string.help_updates, Updates.version(a)));
         does.add(() -> Updates.lookNow(a));
-        names.add(a.getString(R.string.help_discord));
-        does.add(() -> open(a, DISCORD));
-        names.add(a.getString(R.string.help_telegram));
-        does.add(() -> open(a, TELEGRAM));
+        // Those are upstream's communities. They do not support a changed version (ADDITIONAL-TERMS.md).
+        if (!About.padDesk(a)) {
+            names.add(a.getString(R.string.help_discord));
+            does.add(() -> open(a, DISCORD));
+            names.add(a.getString(R.string.help_telegram));
+            does.add(() -> open(a, TELEGRAM));
+        }
         names.add(a.getString(R.string.about));
         does.add(() -> About.show(a));
         new AlertDialog.Builder(a).setTitle(R.string.help)

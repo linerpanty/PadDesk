@@ -481,6 +481,7 @@ NTSYS(NtGdiSetDIBitsToDeviceInternal) {
     Dib f;
     if (!d || !parse(c.arg(10), c.arg32(11), f)) return 0;
     i32 start = i32(c.arg32(7)), scans = std::min(i32(c.arg32(8)), f.height);
+    if (scans <= 0) return 0;  // none, or a count below 0: Windows sets no line either
     auto b = decode(f, c.arg(9), scans, c.arg32(12));
     Dc src;
     around(src, b);

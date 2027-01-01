@@ -134,10 +134,13 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 
 struct Client {
     int fd = -1;
-    bool known = false, gone = false, fresh = false;
-    bool rgba = false;  // client requested pre-swizzled R8G8B8A8 shared frame
-    u64 view = 0;
-    i32 w = 0, h = 0;  // what it asks for
+    bool gone = false;
+    // The thread that reads its lines writes these and the composing thread reads them. `fresh`, that it is to get its frame
+    // anew, is taken with exchange(): a line that sets it while the frame is sent is for the next time, and not lost.
+    std::atomic<bool> known{false}, fresh{false};
+    std::atomic<bool> rgba{false};  // client requested pre-swizzled R8G8B8A8 shared frame
+    std::atomic<u64> view{0};
+    std::atomic<i32> w{0}, h{0};  // what it asks for
     std::atomic<u32> new_dpi{0};
     std::atomic<bool> hidden{false};
     std::string pending;     // an icon asked for
@@ -161,7 +164,7 @@ struct Client {
     Rect unseen;           // of a view: what changed since it was drawn
     u64 told_at = 0;
     bool late = false;     // it took too long to copy, and is not waited for until it has caught up
-    int ahb_fd = -1;       // companion SOCK_SEQPACKET for direct AHardwareBuffer handles
+    std::atomic<int> ahb_fd{-1};  // companion SOCK_SEQPACKET for direct AHardwareBuffer handles; set once, by the thread that accepts it
     bool direct_shown = false;
     std::vector<std::string> direct_msgs;  // queued "H ..." lines to send on fd from compose thread
     ~Client() {
@@ -303,18 +306,22 @@ void accept_direct_guest(int listener) {
         if (!ok) continue;
         const std::string msg = numbers('H', {static_cast<i32>(wire.swap_id), static_cast<i32>(wire.width),
                                               static_cast<i32>(wire.height), static_cast<i32>(wire.count)});
-        bool any = false;
+        // Not sent with g_clients_mu held: the composing thread takes that each time round, and a display that does not
+        // read would stop it. A client here is kept alive, and so its socket open, by the pointer to it.
+        std::vector<std::shared_ptr<Client>> to;
         {
             std::lock_guard lk(g_clients_mu);
-            for (auto& c : g_clients) {
-                if (c->gone || c->ahb_fd < 0) continue;
-                bool sent = true;
-                for (u32 i = 0; sent && i < wire.count; ++i) sent = send_direct_packet(c->ahb_fd, pkts[i]);
-                if (sent) {
-                    c->direct_msgs.push_back(msg);
-                    any = true;
-                }
-            }
+            for (auto& c : g_clients)
+                if (!c->gone && c->ahb_fd >= 0) to.push_back(c);
+        }
+        bool any = false;
+        for (auto& c : to) {
+            bool sent = true;
+            for (u32 i = 0; sent && i < wire.count; ++i) sent = send_direct_packet(c->ahb_fd, pkts[i]);
+            if (!sent) continue;
+            std::lock_guard lk(g_clients_mu);
+            c->direct_msgs.push_back(msg);
+            any = true;
         }
         if (any && session_has(SLOT_DISPLAY)) display().ev.notify_all();
     }
@@ -483,8 +490,14 @@ void blend_window(Window* w, const Rect& r0) {
             u32 s = from[x];
             if (colorkey && (s & 0xFFFFFF) == w->colorkey) continue;
             if (premul) {  // premultiplied, with a constant on top
-                u32 a = (s >> 24) * alpha / 255, d = to[x];
-                auto ch = [&](int sh) { return std::min<u32>(255, (s >> sh & 0xFF) * alpha / 255 + (d >> sh & 0xFF) * (255 - a) / 255) << sh; };
+                // Rounded and cut off as the eight at a time above are, or a pixel depends on where the part to draw begins.
+                const u32 inv = 255 - div255_round((s >> 24) * alpha), d = to[x];
+                auto ch = [&](int sh) {
+                    u32 sum = std::min<u32>(0xFFFF, (s >> sh & 0xFF) * alpha + (d >> sh & 0xFF) * inv);
+                    sum = std::min<u32>(0xFFFF, sum + 128);
+                    sum = std::min<u32>(0xFFFF, sum + (sum >> 8));
+                    return (sum >> 8) << sh;
+                };
                 to[x] = ch(16) | ch(8) | ch(0);
             } else {
                 to[x] = alpha == 255 ? s : mix(s, to[x], alpha);
@@ -944,8 +957,7 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
     static std::vector<std::shared_ptr<Client>> before;
     if (!ready()) {
         for (auto& c : all)  // nothing has drawn yet
-            if (c->known && !c->view && c->fresh) {
-                c->fresh = false;
+            if (c->known && !c->view && c->fresh.exchange(false)) {
                 if (c->w > 0) own_screen(c->w, c->h, c->new_dpi.exchange(0));
                 g_w = screen_w(), g_h = screen_h();
                 if (c->rgba && !ensure_client_frame(*c, g_w, g_h, "pocketnt-rgba")) c->rgba = false;
@@ -969,8 +981,8 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
         } else if (Window* w = window(c->view)) {
             // One that cannot be sized may need more.
             const bool fixed = !(w->style() & (WS_THICKFRAME | WS_MINIMIZE));
-            i32 vw = std::min(kScreenMost, std::max(c->w, fixed ? w->rect().width() : 0));
-            i32 vh = std::min(kScreenMost, std::max(c->h, fixed ? w->rect().height() : 0));
+            i32 vw = std::min(kScreenMost, std::max(c->w.load(), fixed ? w->rect().width() : 0));
+            i32 vh = std::min(kScreenMost, std::max(c->h.load(), fixed ? w->rect().height() : 0));
             const i32 room_w = vw, room_h = vh;  // what it needs of the screen
             // Or it wanted a screen of another size, and draws for that.
             if (const Queue* q = display().mode_pid ? find_queue(w->tid) : nullptr; q && q->pid == display().mode_pid && c->w > 0)
@@ -992,8 +1004,8 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
         } else {
             continue;
         }
-        sw = std::max(sw, c->w);
-        sh = std::max(sh, c->h);
+        sw = std::max(sw, c->w.load());
+        sh = std::max(sh, c->h.load());
     }
     if (sw > 0 && sh > 0) own_screen(std::min(sw, kScreenMost), std::min(sh, kScreenMost), dpi);
     const bool other = g_w != screen_w() || g_h != screen_h();
@@ -1003,16 +1015,16 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
         // Nothing is composed for a desktop that nobody sees: what is in its memory still has the size from before. It
         // gets the frame when it is seen again, with all of it drawn anew.
         if (!c->view && c->hidden) {
-            c->fresh |= other;
+            if (other) c->fresh = true;
             continue;
         }
-        if (!c->view && (c->fresh || other)) {
+        const bool fresh = c->fresh.exchange(false);  // once: a line from the display can set it at any time
+        if (!c->view && (fresh || other)) {
             if (c->rgba && !ensure_client_frame(*c, g_w, g_h, "pocketnt-rgba")) c->rgba = false;
             send_frame(*c, c->rgba ? c->memory : kFrameFd, g_w, g_h);
         }
-        if (c->view && c->fresh && c->frame) send_frame(*c, c->memory, c->frame_w, c->frame_h);
-        if (c->fresh || (other && !c->view)) display().dirty = Rect{0, 0, g_w, g_h};
-        c->fresh = false;
+        if (c->view && fresh && c->frame) send_frame(*c, c->memory, c->frame_w, c->frame_h);
+        if (fresh || (other && !c->view)) display().dirty = Rect{0, 0, g_w, g_h};
     }
 }
 
@@ -1449,7 +1461,9 @@ bool show_direct(std::vector<std::shared_ptr<Client>>& all, u32& last) {
         // At most about 120 frames a second. What composing took is part of the time, but programs always get a moment to draw.
         if (!dirty.empty()) ::usleep(static_cast<useconds_t>(std::clamp<i64>(8000 - (now_us() - began), 1000, 8000)));
         else if (held) ::usleep(1000);  // not at once again for each thing that a program draws
-        const u64 most = display().theme == 2 || display().services == 2 || logon > 0 || scheduler > 0 || manager > 0 || present > 0 ? 10 : unwritten && path ? 50 : asleep ? 1000 : 250;
+        u64 most = display().theme == 2 || display().services == 2 || logon > 0 || scheduler > 0 || manager > 0 || present > 0 ? 10 : unwritten && path ? 50 : asleep ? 1000 : 250;
+        // A window that is held back until it has a picture is shown when its time is up, and not when something else wakes this.
+        if (const u64 now = now_ms(); g_waits) most = std::min<u64>(most, g_waits > now ? g_waits - now : 1);
         ev->wait(seen, std::exchange(direct_waits, false) ? 4 : blank ? std::min(blank, most) : most);
     }
 }
@@ -1532,10 +1546,9 @@ void take_line(const std::string& line, Client* from = nullptr) {
         if (std::sscanf(line.c_str(), "F %d", &fmt) == 1) {
             std::lock_guard lk(g_clients_mu);
             const bool want = fmt != 0;
-            if (from->rgba != want) {
-                from->rgba = want;
-                if (from->known) from->fresh = true;
-            }
+            // F also requests a full frame when the consumer changes without a format change.
+            from->rgba = want;
+            if (from->known) from->fresh = true;
         }
         if (from->known) display().ev.notify_all();
         return;

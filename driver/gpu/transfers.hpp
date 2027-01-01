@@ -5,6 +5,17 @@
 
 namespace gpu {
 
+// Only the last compressed block may extend past the image. Vulkan takes
+// the actual texel extent even when the source stores a complete block.
+inline bool transfer_extent(u32 at, u32& extent, u32 limit, u32 block) {
+    if (!extent || at >= limit || !block || at % block) return false;
+    const u32 left = limit - at;
+    if (extent < left) return extent % block == 0;
+    if (extent != left && (extent % block || extent - left >= block)) return false;
+    extent = left;
+    return true;
+}
+
 // A staging subrectangle can start part way into its first row. The pitch is
 // the stride to the next row or slice, not the number of bytes in the last one.
 inline u64 transfer_bytes(const TransferCmd& k, u32 block, u32 bytes) {

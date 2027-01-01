@@ -1,0 +1,17 @@
+a line to 2000000000,1500000000 and back: in time
+its start: drawn
+from inside: 242 pixels, the same as the short line
+through: 252 pixels, the same as the short line
+steep and back: 24 pixels, the same as the short line
+level: 256 pixels, from side to side
+upright: 192 pixels, from top to bottom
+no lines: 0
+after it: 0 pixels changed
+-5 lines: none or all
+the service with 0 lines: 0
+the service with -1 lines: 0
+the service with -5 lines: 0
+the service with -2147483648 lines: 0
+after them: 0 pixels changed
+exit code 0
+[exit 0]

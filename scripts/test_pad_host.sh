@@ -15,7 +15,7 @@ for test in "${tests[@]}"; do
     java -ea -cp "$out" "com.pocketnt.app.${test}Test"
     echo "ok  ${test}Test"
 done
-for test in taskbar_layout tray_layout gpu_transfers gpu_cache gpu_limits gpu_direct vk_mapping translation_cache sound_buffer media_paths video_layout video_packets video_sps; do
+for test in taskbar_layout tray_layout sm9_links gpu_transfers gpu_cache gpu_limits gpu_direct vk_mapping translation_cache sound_buffer media_paths video_layout video_packets video_sps; do
     "${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra -Werror -pedantic "tests/android/$test.cpp" -o "$out/$test"
     "$out/$test"
     echo "ok  $test"

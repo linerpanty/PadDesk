@@ -81,7 +81,7 @@ final class Updates {
     /** The user wants to know. */
     static void lookNow(Activity a) {
         if (About.padDesk(a)) {
-            // Use the browser's GitHub session for the private repository, including draft builds.
+            // PadDesk is updated by hand from its own releases page, never from upstream's APKs.
             Help.browse(a, About.source(a) + "/releases");
             return;
         }

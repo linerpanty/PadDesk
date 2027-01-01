@@ -183,8 +183,37 @@ final class PanelView extends View {
 
     /** Shows this frame; called from the link's thread each time a part of it changed. */
     void show(DesktopFrame b) {
+        boolean same = b == shown;
         shown = b;
+        // A Surface shows its frames by itself: this view is drawn again only for what it draws over them.
+        Link l = link;
+        int overlays = l != null ? l.overlays() : 0;
+        if (same && b != null && b.onSurface() && overlays == overlaysSeen) return;
+        overlaysSeen = overlays;
         if (!externalTouchpad) postInvalidateOnAnimation();
+    }
+
+    private volatile int overlaysSeen;
+
+    /** For a test on a debuggable build: as two fingers would zoom it. */
+    void debugZoom(float to, float x, float y) {
+        zoom = Math.max(1, Math.min(8, to));
+        panX = x;
+        panY = y;
+        invalidate();
+    }
+
+    /** Where the Surface frame is in this view. */
+    interface Placed {
+        void at(RectF where);
+    }
+
+    private Placed placed;
+
+    /** A Surface behind this view shows the frame: the view is clear where that is, and says where that is. */
+    void overSurface(Placed p) {
+        placed = p;
+        setBackground(null);
     }
 
     void setCaret(Rect r, Rect window) {
@@ -282,14 +311,22 @@ final class PanelView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         if (externalTouchpad) {
+            if (placed != null) canvas.drawColor(Color.BLACK);
             updateDst();
             drawTouchpad(canvas);
             pointerSeen.at(-1e6f, -1e6f);
             return;
         }
         DesktopFrame b = shown;
-        if (b == null || getWidth() <= 0 || getHeight() <= 0) return;
+        if (b == null || getWidth() <= 0 || getHeight() <= 0) {
+            if (placed != null) canvas.drawColor(Color.BLACK);
+            return;
+        }
         float scale = updateDst();
+        if (placed != null) {
+            if (b.onSurface()) placed.at(dst);
+            else canvas.drawColor(Color.BLACK);
+        }
         Link.draw(canvas, b, dst, paint);
         if (link != null) link.drawDirect(canvas, dst.left, dst.top, dst.width() / b.getWidth(), dst.height() / b.getHeight(), paint);
         if (!composing.isEmpty() && typed == null) drawComposing(canvas, scale);

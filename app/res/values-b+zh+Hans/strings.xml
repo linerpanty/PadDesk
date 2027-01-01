@@ -124,6 +124,8 @@
     <string name="display_presets">预设</string>
     <string name="display_scale_auto_value">缩放：自动（%1$d%% · %2$d DPI）</string>
     <string name="display_scale_custom_value">缩放：%1$d%%（%2$d DPI）</string>
+    <string name="display_surface">在内置屏幕上使用 Surface 渲染</string>
+    <string name="display_surface_about">关闭此选项即可使用原来的位图渲染方式。使用外接显示器、关闭平滑缩放或 Surface 渲染失败时，桌面会使用位图渲染。</string>
     <string name="display_smooth_zoom">放大时平滑缩放</string>
     <string name="display_smooth_zoom_about">1:1 视图始终保持清晰。关闭后，放大时也使用锐利的邻近像素显示。</string>
     <string name="display_stretch">把画面拉伸到整个屏幕</string>

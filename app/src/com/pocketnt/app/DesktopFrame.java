@@ -22,17 +22,42 @@ final class DesktopFrame {
     private final Display display;
     private final Bitmap base, detail;
     private final Rect area;
+    // For a frame that a Surface shows (Link.surface): nothing is drawn here, only its size and pixels are known.
+    private final ByteBuffer pixels;
+    private final int width, height, stride;
 
     private DesktopFrame(Display display, Bitmap base, Bitmap detail, Rect area) {
         this.display = display;
         this.base = base;
         this.detail = detail;
         this.area = area;
+        pixels = null;
+        width = height = stride = 0;
+    }
+
+    private DesktopFrame(int width, int height, int stride, ByteBuffer pixels) {
+        display = null;
+        base = detail = null;
+        area = null;
+        this.width = width;
+        this.height = height;
+        this.stride = stride;
+        this.pixels = pixels;
+    }
+
+    /** The frame as the shared memory has it, little-endian BGRX: a Surface shows it, not a view. */
+    static DesktopFrame onSurface(int width, int height, int stride, ByteBuffer pixels) {
+        return new DesktopFrame(width, height, stride, pixels);
+    }
+
+    boolean onSurface() {
+        return base == null;
     }
 
     // The view may have picked up an old frame just before the reader swapped
     // the buffers. Always pin the latest pair for this display before drawing.
     DesktopFrame acquire() {
+        if (base == null) return this;
         synchronized (display) {
             display.drawn.add(display.latest);
             return display.latest;
@@ -40,21 +65,24 @@ final class DesktopFrame {
     }
 
     void release() {
+        if (base == null) return;
         synchronized (display) {
             display.drawn.remove(this);
             display.notifyAll();
         }
     }
 
-    int getWidth() { return base.getWidth(); }
-    int getHeight() { return base.getHeight(); }
+    int getWidth() { return base != null ? base.getWidth() : width; }
+    int getHeight() { return base != null ? base.getHeight() : height; }
 
     int getPixel(int x, int y) {
+        if (base == null) return pixels.getInt(4 * (y * stride + x)) | 0xff000000;  // BGRX read as an int is XRGB
         if (detail != null && area.contains(x, y)) return detail.getPixel(x - area.left, y - area.top);
         return base.getPixel(x, y);
     }
 
     void draw(Canvas canvas, RectF to, Paint paint) {
+        if (base == null) return;
         canvas.drawBitmap(base, null, to, paint);
         if (detail == null) return;
         int save = canvas.save();
