@@ -1080,7 +1080,7 @@ NTSYS(NtUserGetWindowDisplayAffinity) {
 NTSYS(NtUserGetCurrentInputMessageSource) {
     if (!c.arg(0)) return 0;
     const u32 m = queue_of(w32(c).tid).last.message;
-    const bool key = m >= 0x100 && m <= 0x109, mouse = (m >= 0x200 && m <= 0x20E) || (m >= 0xA0 && m <= 0xAD), touch = m >= 0x240 && m <= 0x257;
+    const bool key = m >= 0x100 && m <= 0x109, mouse = (m >= 0x200 && m <= 0x20E) || (m >= 0xA0 && m <= 0xAD) || (m >= 0x245 && m <= 0x247), touch = m >= 0x240 && m <= 0x257;
     gp<u32>(c.arg(0))[0] = key ? 1 : mouse ? 2 : touch ? 4 : 0;  // IMDT_KEYBOARD, _MOUSE, _TOUCH, _UNAVAILABLE
     gp<u32>(c.arg(0))[1] = key || mouse || touch ? 1 : 0;        // IMO_HARDWARE, IMO_UNAVAILABLE
     return 1;

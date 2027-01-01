@@ -336,7 +336,7 @@ void post_thread_message(u32 tid, u32 msg, u64 wp, u64 lp);
 // Answers the messages other threads sent to this one; true if there was one of a program's.
 bool receive_sent(Call& c, Queue& q);
 // Takes the next message (as PeekMessage does); with wait, only returns with one.
-bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m);
+bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m, bool to_client = false);
 // Timers that ran out before `after` do not end the wait.
 void wait_for_message(Queue& q, u64 max_ms = 500, u64 after = 0);
 // Waits until something comes that was not there at `seen`, the queue's ev.seq before it was looked through. For those who

@@ -14,6 +14,45 @@
 
 namespace pn::win32k {
 
+// XamlHost opts its dispatcher into WM_POINTER. A mouse has one pointer,
+// one current sample and no touch/pen history. Keep its screen coordinates
+// with the delivered message even if the mouse has moved since then.
+static thread_local bool pointer_enabled;
+static thread_local Msg pointer_message;
+NTSYS(NtUserGetPointerDeviceRects) {
+    auto& vm = AddressSpace::get();
+    if (c.arg(0) != ~0ull || !vm.writable(c.arg(1), sizeof(Rect)) || !vm.writable(c.arg(2), sizeof(Rect))) return 0;
+    *gp<Rect>(c.arg(1)) = *gp<Rect>(c.arg(2)) = {0,0,screen_w(),screen_h()};
+    return 1;
+}
+NTSYS(NtUserGetPointerInfoList) {
+    auto& vm = AddressSpace::get();
+    if (!pointer_enabled || !pointer_message.hwnd || c.arg32(0) != 1 || c.arg32(1) != 1 ||
+        c.arg32(4) != 96 || !vm.writable(c.arg(5), sizeof(u32)) || !vm.writable(c.arg(6), sizeof(u32))) return 0;
+    auto& m = pointer_message;
+    bool down = m.message == 0x201 || m.message == 0x203, up = m.message == 0x202;
+    struct Info {
+        u32 type,id,frame,flags;
+        u64 device,hwnd;
+        i32 x,y,hx,hy,rx,ry,rhx,rhy;
+        u32 time,count,data,keys;
+        u64 counter;
+        u32 change,pad;
+    };
+    static_assert(sizeof(Info) == 96);
+    bool space = *gp<u32>(c.arg(5)) && *gp<u32>(c.arg(6));
+    *gp<u32>(c.arg(5)) = *gp<u32>(c.arg(6)) = 1;
+    if (!c.arg(7)) return 1;
+    if (!space || !vm.writable(c.arg(7), sizeof(Info))) return 0;
+    *gp<Info>(c.arg(7)) = {4,1,m.time,0x2002u | (down ? 0x10014u : up ? 0x40000u : 0x20000u),
+        ~0ull,m.hwnd,m.x,m.y,0,0,m.x,m.y,0,0,m.time,1,0,u32(m.wParam),0,down?1u:up?2u:0u,0};
+    return 1;
+}
+NTSYS(NtUserEnableMouseInPointerForThread) {  // takes nothing: it is for good
+    pointer_enabled = true;
+    return 1;
+}
+
 namespace {
 
 constexpr u32 WM_QUIT = 0x12, WM_PAINT = 0x0F, WM_TIMER = 0x113, WM_SYSTIMER = 0x118;
@@ -866,7 +905,7 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
     return true;
 }
 
-bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m) {
+bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m, bool to_client) {
     for (size_t i = 0; i < q.input.size();) {
         if (q.input[i].raw) {
             if (!in_range(lo, hi, 0x200, 0x20E) && !in_range(lo, hi, 0xA0, 0xAD)) {
@@ -938,6 +977,16 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
             // Nothing more to come: the thread's view of the keyboard is the current one.
             if (q.input.empty()) std::memcpy(q.keys, input_state().keys, sizeof q.keys);
         }
+        // Promote only on delivery to the application. Internal tracking loops
+        // (move/size, caption buttons, menus) need WM_LBUTTONUP to drop capture.
+        if (to_client && pointer_enabled && m.message >= 0x200 && m.message <= 0x203 && !lo && !hi) {
+            pointer_message = m;
+            bool down = m.message == 0x201 || m.message == 0x203;
+            unsigned flags = 0x2002 | ((m.wParam & 1) || down ? 0x14 : 0);
+            m.message = down ? 0x246 : m.message == 0x202 ? 0x247 : 0x245;
+            m.wParam = (flags << 16) | 1;
+            m.lParam = (u32(m.y) << 16) | u16(m.x);
+        }
         return true;
     }
     return false;
@@ -945,7 +994,7 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
 
 }  // namespace
 
-bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m) {
+bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m, bool to_client) {
     receive_sent(c, q);
     look_under_mouse();
     if (!q.events.empty()) deliver_events(c, q);
@@ -971,7 +1020,7 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
         if (remove) q.quit = false;
         return true;
     }
-    if (take_input(c, q, hwnd, lo, hi, remove, m)) return true;
+    if (take_input(c, q, hwnd, lo, hi, remove, m, to_client)) return true;
     receive_sent(c, q);
     if (q.paint_pending && in_range(lo, hi, WM_PAINT, WM_PAINT)) {
         if (Window* w = window_to_paint(c, q.tid)) {
@@ -1081,7 +1130,7 @@ static u64 get_message(Call& c, u64 msg, u64 hwnd, u32 lo, u32 hi) {
     }
     Msg m;
     u64 before;
-    while (before = now_ms(), !next_message(c, q, hwnd, lo, hi, true, m)) {
+    while (before = now_ms(), !next_message(c, q, hwnd, lo, hi, true, m, true)) {
         sync_cti(c, q);
         // With a filter, what it leaves in the queue must not keep us spinning.
         if (lo || hi || hwnd) q.wake = 0;
@@ -1100,7 +1149,7 @@ static u64 get_message(Call& c, u64 msg, u64 hwnd, u32 lo, u32 hi) {
 static u64 peek_message(Call& c, u64 msg, u64 hwnd, u32 lo, u32 hi, u32 flags) {
     Queue& q = queue_of(w32(c).tid);
     Msg m;
-    if (!next_message(c, q, hwnd, lo, hi, (flags & 1) != 0, m)) {
+    if (!next_message(c, q, hwnd, lo, hi, (flags & 1) != 0, m, true)) {
         sync_cti(c, q);
         return 0;
     }
