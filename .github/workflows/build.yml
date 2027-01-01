@@ -108,6 +108,13 @@ jobs:
           grep -Fx application-debuggable build-apk/badging.txt
           unzip -tq build-apk/PocketNT.apk
 
+      # The debug-signed PadDesk Dev build, for a device: it installs beside the release and keeps its own data.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PadDesk-Dev-apk
+          path: build-apk/PocketNT.apk
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: github.repository == 'everettjf/PocketNT'
         with:
