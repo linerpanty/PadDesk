@@ -32,12 +32,20 @@ GLuint APIENTRY CreateShader(GLenum type) {
 GLuint APIENTRY CreateProgram() { NEED(c) 0; return c->share->programs[c->share->next] = std::make_shared<Program>(), c->share->next++; }
 
 void sweep(Context& c) {  // what is deleted and no longer used
-    for (auto i = c.share->programs.begin(); i != c.share->programs.end();) i = i->second->deleted && i->second != c.program ? c.share->programs.erase(i) : std::next(i);
+    bool left = false;  // deleted ones that stay for now: only then is there anything to look for later
+    for (auto i = c.share->programs.begin(); i != c.share->programs.end();) {
+        if (i->second->deleted && i->second != c.program) i = c.share->programs.erase(i);
+        else left = left || i->second->deleted, ++i;
+    }
     for (auto i = c.share->shaders.begin(); i != c.share->shaders.end();) {
         bool used = !i->second->deleted;
-        for (auto& [n, p] : c.share->programs) used = used || std::count(p->attached.begin(), p->attached.end(), i->first);
+        if (!used) {
+            for (auto& [n, p] : c.share->programs) used = used || std::count(p->attached.begin(), p->attached.end(), i->first);
+            left = left || used;
+        }
         i = used ? std::next(i) : c.share->shaders.erase(i);
     }
+    c.share->litter = left;
 }
 void APIENTRY DeleteShader(GLuint n) { NEED(c); if (!n) return; if (auto s = shader(*c, n)) s->deleted = true, sweep(*c); }
 void APIENTRY DeleteProgram(GLuint n) { NEED(c); if (!n) return; if (auto p = program(*c, n)) p->deleted = true, sweep(*c); }
@@ -306,7 +314,7 @@ void APIENTRY UseProgram(GLuint n) {
         c->program = c->share->programs[n];
     } else c->program.reset();
     c->program_name = n;
-    sweep(*c);
+    if (c->share->litter) sweep(*c);  // the one that was used may have been deleted
 }
 
 GLenum type_of(const glsl::Type& t) {

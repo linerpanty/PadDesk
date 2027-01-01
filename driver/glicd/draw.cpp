@@ -37,14 +37,17 @@ struct Stream {
     UINT kind;
     UINT size = 0, at = 0;
     Com<ID3D11Buffer> buffer;
-    // Where the bytes now are, or -1.
-    int put(Device& d, const void* data, UINT n, UINT align) {
-        at = (at + align - 1) / align * align;
+    // Where the bytes now are, or -1. They are no nearer to the start than `least`: vertices that are not the array's first
+    // are found by an offset that points before them, which must not be before the buffer.
+    int put(Device& d, const void* data, UINT n, UINT align, ULONGLONG least = 0) {
+        if (least + n > (1u << 30)) return -1;
+        const UINT first = (UINT(least) + align - 1) / align * align;
+        at = std::max((at + align - 1) / align * align, first);
         D3D11_MAP how = D3D11_MAP_WRITE_NO_OVERWRITE;
         if (!buffer || at + n > size) {
-            how = D3D11_MAP_WRITE_DISCARD, at = 0;
-            if (n > size || !buffer) {
-                size = std::max<UINT>(n * 2, 1 << 20);
+            how = D3D11_MAP_WRITE_DISCARD, at = first;
+            if (at + n > size || !buffer) {
+                size = std::max<UINT>((at + n) * 2, 1 << 20);
                 const D3D11_BUFFER_DESC b{size, D3D11_USAGE_DYNAMIC, kind, D3D11_CPU_ACCESS_WRITE, 0, 0};
                 if (FAILED(d.device->CreateBuffer(&b, nullptr, buffer.put()))) return size = 0, -1;
             }
@@ -303,9 +306,9 @@ bool input(Context& c, Device& d, const Draw& w, int low, int high) {
                     made.resize(size_t(high - low + 1) * step);
                     const u_char* p = a.pointer + ptrdiff_t(low) * stride;
                     for (u_char *q = made.data(), *end = q + made.size(); q != end; q += step, p += stride) memcpy(q, p, size);
-                    const int here = vertices.put(d, made.data(), UINT(made.size()), 16);
+                    const int here = vertices.put(d, made.data(), UINT(made.size()), 16, low > 0 ? ULONGLONG(low) * step : 0);
                     if (here < 0) return false;
-                    f = own, buffers[n] = vertices.buffer.get(), strides[n] = step, offsets[n] = UINT(here) - UINT(low) * step;
+                    f = own, buffers[n] = vertices.buffer.get(), strides[n] = step, offsets[n] = UINT(LONGLONG(here) - LONGLONG(low) * step);  // never below 0
                 } else {
                     const int from = divisor ? 0 : low, to = divisor ? (w.instances - 1) / int(divisor) + int(w.instance) : high;
                     if (a.buffer) a.buffer->here(d);
@@ -315,12 +318,10 @@ bool input(Context& c, Device& d, const Draw& w, int low, int high) {
                         if (i < 0 || (a.buffer && offset + size_t(i) * stride + size > a.buffer->data.size())) continue;
                         convert(a, base + size_t(i) * stride, made.data() + size_t(i - from) * 16);
                     }
-                    const UINT skip = UINT(from) * 16;  // vertex `from` is the first that is there
-                    std::vector<u_char> room;
-                    if (skip) room.assign(skip, 0), room.insert(room.end(), made.begin(), made.end()), made.swap(room);
-                    const int here = vertices.put(d, made.data(), UINT(made.size()), 16);
+                    // Vertex `from` is the first that is there.
+                    const int here = vertices.put(d, made.data(), UINT(made.size()), 16, from > 0 ? ULONGLONG(from) * 16 : 0);
                     if (here < 0) return false;
-                    buffers[n] = vertices.buffer.get(), strides[n] = 16, offsets[n] = here;
+                    buffers[n] = vertices.buffer.get(), strides[n] = 16, offsets[n] = UINT(LONGLONG(here) - LONGLONG(from) * 16);
                 }
             }
             e[n] = {"ATTR", UINT(at), f, n, 0, divisor ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA, divisor};
@@ -670,16 +671,21 @@ void draw(const Draw& w) {
             for (int i = 0; i < w.count && !rewrite; ++i) rewrite = index(i) == 0xFFFF;
         if (rewrite || (restarts && !strip)) {
             list.reserve(w.count);
+            // Without a strip a restart ends what was begun: the corners of a triangle that is not whole are left out.
+            const size_t each = w.mode == GL_LINES ? 2 : w.mode == GL_TRIANGLES ? 3 : w.mode == GL_LINES_ADJACENCY ? 4 : w.mode == GL_TRIANGLES_ADJACENCY ? 6 : 1;
+            size_t begun = 0;
             for (int i = 0; i < w.count; ++i) {
                 const u_int v = index(i);
-                if (restarts && v == restart) { if (strip) list.push_back(~0u); }
-                else list.push_back(v);
+                if (!(restarts && v == restart)) list.push_back(v);
+                else if (strip) list.push_back(~0u);
+                else list.resize(begun + (list.size() - begun) / each * each), begun = list.size();
             }
+            if (list.empty()) return;  // restarts only; and without a list the indices would be taken from a buffer as they are
         }
     }
     int low = w.first, high = w.first + w.count - 1;
     if (from && copied) {
-        low = INT_MAX, high = 0;
+        low = INT_MAX, high = INT_MIN;  // below 0 too, with a base
         for (int i = 0; i < w.count; ++i)
             if (const u_int v = index(i); !(restarts && v == restart)) low = std::min(low, int(v) + w.base), high = std::max(high, int(v) + w.base);
         if (low > high) return;

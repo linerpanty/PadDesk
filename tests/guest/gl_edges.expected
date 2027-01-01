@@ -1,0 +1,45 @@
+viewport: 0 0 100 80
+yellow: ffff00ff
+without green, which stays: 00ffffff
+nothing of it: 00ffffff
+inside, the first pixel: ff0000ff
+inside, the last: ff0000ff
+left of it: 000000ff
+right of it: 000000ff
+below: 000000ff
+above: 000000ff
+green only, on red: ffff00ff
+green only, on black: 00ff00ff
+beside both: 000000ff
+red as it was: ff0000ff
+over the corner: 0000ffff
+before it: 000000ff
+outside of all: 0000ffff
+clears: 0
+one pixel: 00ff00ff 11111111
+one in the middle: ff00ffff
+three by two: ff0000ff ff0000ff 00ff00ff | 0000ffff 0000ffff 0000ffff
+one to the right: ff0000ff 00ff00ff 000000ff | 0000ffff 0000ffff 000000ff
+from before the corner: 11111111 11111111 11111111 | 11111111 ff0000ff ff0000ff
+over the last corner: 000000ff ffffffff 11111111 | 11111111 11111111 11111111
+beside the window: 11111111 11111111 | 11111111 11111111
+around the middle, blue first: 000000ff 000000ff 000000ff | 000000ff ff00ffff 000000ff | 000000ff 000000ff 000000ff
+all of it: 8 not black, the last ffffff
+reads: 0
+restarts only: 000000ff
+as points, a strip and a fan: 000000ff
+from a buffer: 000000ff
+a triangle between restarts: 00ff00ff
+two indices, a restart, a triangle: 0000ffff
+restarts: 0
+from the fifth vertex: ff0000ff
+the first ones are nowhere: 000000ff
+from far in the array: 00ff00ff
+with room between the vertices: 0000ffff
+as a fan: ff00ffff
+by indices from 7: 00ffffff
+by indices from 17 and 10 less: ffffffff
+doubles from the seventh: ff0000ff
+arrays: 0
+end: 0
+[exit 0]

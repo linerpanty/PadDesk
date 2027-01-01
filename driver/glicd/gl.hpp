@@ -370,9 +370,65 @@ struct Share {  // what contexts can have together
     std::map<GLuint, std::shared_ptr<Texture>> textures, renderbuffers;
     std::map<GLuint, std::shared_ptr<Sampling>> samplers;
     std::map<GLuint, std::shared_ptr<List>> lists;
+    bool litter = false;  // a deleted shader or program is still there, since something uses it
 };
 
 struct Range { std::shared_ptr<Buffer> buffer; size_t offset = 0, size = 0; };
+// What glEnable and glDisable have set. Those that draws ask about have a place of their own, so that asking is no search;
+// `there` says which of them were ever set, as the map does for the others.
+struct Switches {
+    static constexpr int kSlots = 40;
+    static int slot(GLenum what) {
+        if (what >= GL_CLIP_DISTANCE0 && what < GL_CLIP_DISTANCE0 + 8) return int(what - GL_CLIP_DISTANCE0);  // GL_CLIP_PLANE0 too
+        if (what >= GL_LIGHT0 && what < GL_LIGHT0 + 8) return 8 + int(what - GL_LIGHT0);
+        switch (what) {
+        case GL_SCISSOR_TEST: return 16;
+        case GL_BLEND: return 17;
+        case GL_DEPTH_TEST: return 18;
+        case GL_STENCIL_TEST: return 19;
+        case GL_CULL_FACE: return 20;
+        case GL_POLYGON_OFFSET_FILL: return 21;
+        case GL_DEPTH_CLAMP: return 22;
+        case GL_MULTISAMPLE: return 23;
+        case GL_SAMPLE_ALPHA_TO_COVERAGE: return 24;
+        case GL_SAMPLE_MASK: return 25;
+        case GL_RASTERIZER_DISCARD: return 26;
+        case GL_PRIMITIVE_RESTART: return 27;
+        case GL_PRIMITIVE_RESTART_FIXED_INDEX: return 28;
+        case GL_PROGRAM_POINT_SIZE: return 29;
+        case GL_FRAMEBUFFER_SRGB: return 30;
+        case GL_DITHER: return 31;
+        case GL_LIGHTING: return 32;
+        case GL_FOG: return 33;
+        case GL_ALPHA_TEST: return 34;
+        case GL_COLOR_MATERIAL: return 35;
+        case GL_NORMALIZE: return 36;
+        case GL_RESCALE_NORMAL: return 37;
+        case GL_COLOR_SUM: return 38;
+        case GL_DEBUG_OUTPUT: return 39;
+        default: return -1;
+        }
+    }
+    bool value[kSlots] = {}, there[kSlots] = {};
+    std::map<GLenum, bool> others;
+    bool& operator[](GLenum what) {  // as a map's: it is there from now on
+        const int s = slot(what);
+        if (s < 0) return others[what];
+        return there[s] = true, value[s];
+    }
+    const bool* find(GLenum what) const {  // null: never set
+        const int s = slot(what);
+        if (s >= 0) return there[s] ? &value[s] : nullptr;
+        const auto i = others.find(what);
+        return i == others.end() ? nullptr : &i->second;
+    }
+    bool get(GLenum what) const {
+        const int s = slot(what);
+        if (s >= 0) return value[s];
+        const auto i = others.find(what);
+        return i != others.end() && i->second;
+    }
+};
 struct Feedback {                     // what comes out of the vertices is kept
     bool on = false, begun = false;
     GLenum mode = 0;
@@ -399,7 +455,7 @@ struct Context {
     bool color_mask[8][4], depth_mask = true;
     int viewport[4] = {}, scissor[4] = {};
     bool placed = false;  // viewport and scissor have their first size
-    std::map<GLenum, bool> on;
+    Switches on;
     struct Store { int alignment = 4, row = 0, height = 0, skip_pixels = 0, skip_rows = 0, skip_images = 0; } pack, unpack;
     // The first pixel in the program's memory or the bound buffer; row and image: bytes to the next. Null: nothing there, or not enough.
     u_char* pixels(const Store& s, GLenum buffer, const void* at, int w, int h, int d, int bytes, size_t* row, size_t* image);
@@ -450,7 +506,7 @@ struct Context {
 
     Context() { std::fill_n(blends, 8, Blend{GL_ONE, GL_ZERO, GL_ONE, GL_ZERO, GL_FUNC_ADD, GL_FUNC_ADD}); on[GL_DITHER] = on[GL_MULTISAMPLE] = true; std::fill_n(&color_mask[0][0], 32, true); for (auto& v : attribute) v = {{0, 0, 0, 1}}; attribute[2] = {{0, 0, 1, 1}}, attribute[3] = {{1, 1, 1, 1}}; }
     void fail(GLenum e) { if (error == GL_NO_ERROR) error = e; }
-    bool enabled(GLenum what) const { auto i = on.find(what); return i != on.end() && i->second; }
+    bool enabled(GLenum what) const { return on.get(what); }
 };
 Context* current();
 
