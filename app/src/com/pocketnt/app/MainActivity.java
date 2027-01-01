@@ -532,6 +532,7 @@ public final class MainActivity extends PanelActivity {
             return false;
         }
         panel.attach(session.link(), desktopDpi());
+        attachSurface();
         // What is on the display already does not come again by itself.
         if (session.link().frame() != null) panel.show(session.link().frame());
         if (hasWindowFocus()) session.link().focus();
@@ -616,13 +617,22 @@ public final class MainActivity extends PanelActivity {
         boolean debug = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         String alone = debug ? intent.getStringExtra("own") : null;
         if (alone != null) startActivity(ProgramActivity.starter(this, alone));
+        if (debug && intent.hasExtra("zoom") && panel != null)  // --ef zoom 2 --ef panx 300 --ef pany -200
+            panel.debugZoom(intent.getFloatExtra("zoom", 1), intent.getFloatExtra("panx", 0), intent.getFloatExtra("pany", 0));
         return debug ? intent.getStringExtra("run") : null;
     }
 
     /** For development only: how it is on another phone, or with another version. */
+    @Override
+    protected boolean surfaceFrames() {
+        return FramePixels.AVAILABLE && getSharedPreferences("app", MODE_PRIVATE).getBoolean("surface frames", true);
+    }
+
     private void pretend(Intent intent) {
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) return;
         Gpu.pretend = intent.getStringExtra("gpu");
+        if (intent.hasExtra("surface"))  // for the next start: the view is made before this
+            getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("surface frames", intent.getBooleanExtra("surface", false)).apply();
         Updates.pretendCurrent = intent.getStringExtra("version");
         Updates.pretendLatest = intent.getStringExtra("latest");
     }

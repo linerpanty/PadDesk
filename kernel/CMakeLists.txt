@@ -34,7 +34,7 @@ if(ANDROID)
   # Part of the Android app process. The guest kernel stays a separate executable.
   add_library(pntframe SHARED ../app/native/frame.cpp)
   target_compile_options(pntframe PRIVATE -Wall -Wextra -fvisibility=hidden -fno-rtti -fno-exceptions)
-  target_link_libraries(pntframe PRIVATE jnigraphics)
+  target_link_libraries(pntframe PRIVATE jnigraphics android nativewindow)
 endif()
 
 # The process with the phone's Vulkan driver: an ordinary Android program, for Android 13 (Vulkan

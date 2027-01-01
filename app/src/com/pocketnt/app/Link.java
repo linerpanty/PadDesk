@@ -120,6 +120,18 @@ final class Link {
 
     private DesktopFrame.Buffer images;
     private volatile DesktopFrame frame;
+    // Where a view has a Surface for the frame, it is written there and Android shows it without drawing the view
+    // again (PanelActivity.showPanel). All of this is guarded by surfaceLock, but for the two flags.
+    private final Object surfaceLock = new Object();
+    private boolean toSurface;  // wanted, also while there is no Surface: then nothing is copied at all
+    private long target;        // FramePixels.open, 0 without a Surface
+    private boolean stale;      // the Surface does not have all of the frame
+    private ByteBuffer shared;  // the frame the host composes, BGRX
+    private int sharedWidth, sharedHeight, sharedStride;
+    private boolean sharedRgba;
+    private DesktopFrame surfaceFrame;
+    private volatile boolean bitmapsNeeded;  // somebody draws the frame itself, as the external screen does
+    private volatile int overlays;  // counts changes of what drawDirect draws
     private volatile int ahbFd = -1;
     private DirectFrame.Swapchain directSwap;
     // Publish the bitmap and its destination as a unit. A draw may race a
@@ -214,8 +226,61 @@ final class Link {
         canvas.drawBitmap(b, null, new RectF(left, top, right, bottom), paint);
     }
 
+    /** Frames go to this Surface from now on, and are not drawn by a view; null while it has none. For any thread. */
+    void surface(android.view.Surface to) {
+        synchronized (surfaceLock) {
+            toSurface = true;
+            if (target != 0) FramePixels.close(target);
+            target = to != null && to.isValid() && FramePixels.AVAILABLE ? FramePixels.open(to) : 0;
+            stale = true;
+            if (target != 0 && placed != null)
+                FramePixels.place(target, placed.left, placed.top, placed.right, placed.bottom, clip.left, clip.top, clip.right, clip.bottom);
+            // What is on the display already does not come again by itself.
+            if (target != 0 && shared != null && !sharedRgba && !bitmapsNeeded
+                    && FramePixels.post(target, shared, sharedStride, sharedWidth, sharedHeight, 0, 0, sharedWidth, sharedHeight))
+                stale = false;
+        }
+    }
+
+    private RectF placed;  // where the view has the frame in its Surface
+    private final Rect clip = new Rect();
+
+    /** The view shows the frame in this rectangle of its Surface, cut off at the clip: it zooms and moves it. */
+    void place(RectF where, Rect within) {
+        synchronized (surfaceLock) {
+            if (placed != null && placed.equals(where) && clip.equals(within)) return;
+            placed = new RectF(where);
+            clip.set(within);
+            if (target != 0) FramePixels.place(target, where.left, where.top, where.right, where.bottom, within.left, within.top, within.right, within.bottom);
+        }
+    }
+
+    /** The views draw the frame themselves again, from bitmaps. */
+    void noSurface() {
+        synchronized (surfaceLock) {
+            if (!toSurface) return;
+            toSurface = false;
+            if (target != 0) FramePixels.close(target);
+            target = 0;
+        }
+        send(FramePixels.AVAILABLE ? "F 0" : "F 1");  // the host sends all of the frame again
+    }
+
+    /** Whether somebody draws the frame itself and so needs bitmaps, whatever Surface there is. */
+    void bitmaps(boolean needed) {
+        if (bitmapsNeeded == needed) return;
+        bitmapsNeeded = needed;
+        if (needed) send(FramePixels.AVAILABLE ? "F 0" : "F 1");  // the host sends all of the frame again
+    }
+
+    /** Changes with each new picture that drawDirect draws. */
+    int overlays() {
+        return overlays;
+    }
+
     private void closeDirect() {
         overlay = null;
+        ++overlays;
         DirectFrame.Swapchain old = directSwap;
         directSwap = null;
         if (old != null) old.close();
@@ -321,7 +386,20 @@ final class Link {
             ByteBuffer shared = ((ByteBuffer) all).slice().order(ByteOrder.LITTLE_ENDIAN);
             // Views keep the last complete picture until the first update of this size.
             images = null;
-            images = new DesktopFrame.Buffer(v[0], v[1], v[2] / 4, shared, v.length == 5 && v[4] == 1);
+            boolean rgba = v.length == 5 && v[4] == 1;
+            boolean surface;
+            synchronized (surfaceLock) {
+                this.shared = shared;
+                sharedWidth = v[0];
+                sharedHeight = v[1];
+                sharedStride = v[2] / 4;
+                sharedRgba = rgba;
+                surfaceFrame = DesktopFrame.onSurface(v[0], v[1], v[2] / 4, shared);
+                stale = true;
+                surface = toSurface && !rgba && !bitmapsNeeded && FramePixels.AVAILABLE;
+            }
+            // Two bitmaps as large as the desktop are only made when a view draws them.
+            if (!surface) images = new DesktopFrame.Buffer(v[0], v[1], v[2] / 4, shared, rgba);
         } finally {
             closeDescriptor(fd);
         }
@@ -355,6 +433,7 @@ final class Link {
                     } else {
                         DirectFrame.Swapchain prev = directSwap;
                         overlay = null;
+                        ++overlays;
                         directSwap = sw;
                         if (prev != null) prev.close();
                     }
@@ -365,9 +444,11 @@ final class Link {
                 int[] v = numbers(line);
                 if (v.length < 6 || v[0] == 0) {
                     overlay = null;
+                    ++overlays;
                     if (frame != null) listener.onFrame(frame);
                 } else if (directSwap != null && directSwap.id == v[0] && v[1] >= 0 && v[1] < directSwap.bitmaps.length) {
                     overlay = new Overlay(directSwap.bitmaps[v[1]], v);
+                    ++overlays;
                     if (frame != null) listener.onFrame(frame);
                 }
                 break;
@@ -460,6 +541,7 @@ final class Link {
      * else: they stay as they are until then, or half of the next frame would be seen.
      */
     static void draw(Canvas canvas, DesktopFrame frame, RectF to, Paint paint) {
+        if (frame.onSurface()) return;  // Android shows that one by itself
         DesktopFrame shown = frame.acquire();
         Message taken = Message.obtain(MAIN, shown::release);
         taken.setAsynchronous(true);  // the next frame does not hold it up
@@ -472,8 +554,28 @@ final class Link {
         DesktopFrame ready;
         LocalSocket from = socket;
         try {
-            if (images == null) return;
-            ready = images.copy(x, y, w, h);
+            ready = post(x, y, w, h);
+            if (ready == null) {
+                if (images == null) {
+                    // No Surface any more, or somebody needs bitmaps now: they begin with all of the frame.
+                    ByteBuffer all;
+                    int width, height, stride;
+                    boolean rgba;
+                    synchronized (surfaceLock) {
+                        all = shared;
+                        width = sharedWidth;
+                        height = sharedHeight;
+                        stride = sharedStride;
+                        rgba = sharedRgba;
+                    }
+                    if (all == null) return;
+                    images = new DesktopFrame.Buffer(width, height, stride, all, rgba);
+                    x = y = 0;
+                    w = width;
+                    h = height;
+                }
+                ready = images.copy(x, y, w, h);
+            }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return;
@@ -483,6 +585,26 @@ final class Link {
         if (ready == null) return;
         frame = ready;
         listener.onFrame(ready);
+    }
+
+    /** Writes what changed to the Surface. Null where a view is to draw the frame instead. */
+    private DesktopFrame post(int x, int y, int w, int h) {
+        synchronized (surfaceLock) {
+            if (!toSurface || bitmapsNeeded || sharedRgba || shared == null || !FramePixels.AVAILABLE) {
+                stale = true;
+                return null;
+            }
+            images = null;
+            if (x < 0 || y < 0 || w <= 0 || h <= 0 || w > sharedWidth - x || h > sharedHeight - y) return surfaceFrame;
+            if (target == 0) {
+                stale = true;  // nobody sees it: all of it when there is a Surface again
+            } else if (stale) {
+                stale = !FramePixels.post(target, shared, sharedStride, sharedWidth, sharedHeight, 0, 0, sharedWidth, sharedHeight);
+            } else if (!FramePixels.post(target, shared, sharedStride, sharedWidth, sharedHeight, x, y, w, h)) {
+                stale = true;
+            }
+            return surfaceFrame;
+        }
     }
 
     final TrayClick trayClick = new TrayClick();

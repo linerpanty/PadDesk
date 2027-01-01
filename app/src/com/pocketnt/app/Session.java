@@ -688,6 +688,9 @@ final class Session {
         @Override
         public void onFrame(DesktopFrame frame) {
             if (!open()) return;
+            // The external screen draws the frame itself, and cannot if a Surface of the tablet has it.
+            Link l = link;
+            if (l != null) l.bitmaps(external.isActive());
             if (external.isActive()) external.onFrame(frame);
             MainActivity d = desktop;
             if (d != null) d.onFrame(frame);

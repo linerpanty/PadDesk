@@ -23,6 +23,8 @@ import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -44,6 +46,7 @@ import java.io.IOException;
 abstract class PanelActivity extends Activity implements Link.Listener {
     protected Session session;
     protected PanelView panel;
+    private SurfaceView surface;  // shows the frame behind the panel, where that is switched on
     protected FrameLayout bar;
     private LinearLayout barPages;
     private TextView barClose;
@@ -615,6 +618,75 @@ abstract class PanelActivity extends Activity implements Link.Listener {
 
     // ---- The panel ----
 
+    /**
+     * Whether the desktop's frame is written to a Surface of its own, which Android shows without drawing the views again:
+     * on for the desktop unless "surface frames" is set to false (adb: --ez surface false, on a debuggable build).
+     */
+    protected boolean surfaceFrames() {
+        return false;
+    }
+
+    private void addSurface(FrameLayout frame) {
+        surface = new SurfaceView(this);
+        surface.getHolder().setFormat(android.graphics.PixelFormat.RGBX_8888);
+        surface.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder h) {
+                Link l = link();
+                if (l != null) l.surface(h.getSurface());
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder h, int format, int width, int height) { }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder h) {
+                Link l = link();
+                if (l != null) l.surface(null);
+            }
+        });
+        surface.setVisibility(View.INVISIBLE);  // until the panel says where the frame is
+        frame.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        panel.overSurface(this::placeSurface);
+    }
+
+    /** The link is there now, or is another: it is to write to the Surface, if there is one yet. */
+    protected void attachSurface() {
+        Link l = link();
+        if (l == null) return;
+        if (surface == null) {
+            l.noSurface();
+            return;
+        }
+        android.view.Surface s = surface.getHolder().getSurface();
+        l.surface(s != null && s.isValid() ? s : null);
+    }
+
+    private final android.graphics.RectF surfaceAt = new android.graphics.RectF();
+    private final Rect surfaceClip = new Rect();
+
+    /**
+     * From the panel as it is drawn: the frame is there, in the panel. The Surface is as large as the whole layout and stays
+     * so; the frame's own layer is moved and scaled within it, and cut off where the panel ends.
+     */
+    private void placeSurface(android.graphics.RectF where, int width, int height) {
+        if (surface == null) return;
+        if (where == null) {
+            if (surface.getVisibility() == View.VISIBLE) surface.post(() -> surface.setVisibility(View.INVISIBLE));
+            return;
+        }
+        Link l = link();
+        if (l != null) {
+            surfaceAt.set(where);
+            surfaceAt.offset(panel.getLeft(), panel.getTop());
+            surfaceClip.set(panel.getLeft(), panel.getTop(), panel.getRight(), panel.getBottom());
+            l.place(surfaceAt, surfaceClip);
+        }
+        if (surface.getVisibility() != View.VISIBLE) surface.post(() -> surface.setVisibility(View.VISIBLE));
+    }
+
+    // ---- The panel (continued) ----
+
     protected void showPanel() {
         captureKeys();
         FrameLayout frame = new FrameLayout(this);
@@ -627,6 +699,7 @@ abstract class PanelActivity extends Activity implements Link.Listener {
         panel.setZoomable(savedZoom());
         panel.setThreeFingerMenu(savedThreeFingerMenu());
         panel.setFingerDraws(savedFingerDraws());
+        if (surfaceFrames()) addSurface(frame);
         frame.addView(panel, new FrameLayout.LayoutParams(-1, -1));
         addExternalBar(frame);
         shortcuts = new LinearLayout(this);
