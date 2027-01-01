@@ -10,6 +10,7 @@
 #include "../log.hpp"
 #include "../nls.hpp"
 #include "../syscall.hpp"
+#include "dxgk.hpp"
 #include "window.hpp"
 
 namespace pn::win32k {
@@ -591,9 +592,13 @@ void put_frame(Dc& dst, const Rect& to, Bitmap& frame, const Rect& from, bool rg
 NTSYS(NtGdiStretchBlt) {
     auto d = dc_of(c.arg(0));
     if (!d) return 0;
+    // The screen onto itself: nothing to draw, but DirectDraw says with it that what it shows has changed.
+    if (c.arg(0) == c.arg(5) && !d->memory && c.arg32(1) == c.arg32(6) && c.arg32(2) == c.arg32(7) && c.arg32(3) == c.arg32(8) && c.arg32(4) == c.arg32(9) &&
+        dxgk::show_palette_surface(c))
+        return 1;
     auto s = dc_of(c.arg(5));
     i32 cx = static_cast<i32>(c.arg32(3)), cy = static_cast<i32>(c.arg32(4));
-        blit(*d, static_cast<i32>(c.arg32(1)), static_cast<i32>(c.arg32(2)), cx, cy, s.get(),
+    blit(*d, static_cast<i32>(c.arg32(1)), static_cast<i32>(c.arg32(2)), cx, cy, s.get(),
          static_cast<i32>(c.arg32(6)), static_cast<i32>(c.arg32(7)), static_cast<i32>(c.arg32(8)),
          static_cast<i32>(c.arg32(9)), c.arg32(10));
     return 1;

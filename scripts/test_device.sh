@@ -202,6 +202,7 @@ if command -v zig >/dev/null; then
     guest gl_edges -lopengl32 -lgdi32 -luser32
     guest vk_draw
     guest workgroup -lnetapi32
+    guest sectiontail
     guest clock -lapi-ms-win-core-realtime-l1-1-1
     guest timer
     guest times
@@ -209,6 +210,7 @@ if command -v zig >/dev/null; then
     guest ansiclip -luser32 -lgdi32
     guest modes -lddraw -ld3d9 -ld3d11 -ldxgi -luser32 -lgdi32
     guest oldscreen tests/guest/src/oldscreen9.cpp -lddraw -ld3d9 -luser32 -lgdi32
+    guest surfaces -lddraw -luser32 -lgdi32
     guest video -ld3d11 -ld3dcompiler_47 -ldxguid -luuid
     guest textscale -luser32 -lgdi32
     guest barscale -luser32 -lgdi32

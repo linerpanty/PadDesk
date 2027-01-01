@@ -458,7 +458,8 @@ static bool lay_out(const Section& sec, u8* image, std::vector<u32>& pieces) {
     const ImageInfo& img = sec.img;
     if (!full_pread(sec.fd, image, std::min<u32>(img.size_of_headers, img.file_size), 0)) return false;
     for (auto& sc : img.sections) {
-        u32 raw = std::min<u32>(sc.raw_size, sc.vsize ? static_cast<u32>(align_up(sc.vsize, 0x200)) : sc.raw_size);
+        // What the file has behind the section's size, up to the end of its page, is in memory, too: translations of games keep texts there.
+        u32 raw = std::min<u32>(sc.raw_size, sc.vsize ? static_cast<u32>(align_up(sc.vsize, kPage)) : sc.raw_size);
         raw = std::min<u32>(raw, img.size_of_image - std::min(sc.va, img.size_of_image));
         if (raw && sc.raw_off && !full_pread(sec.fd, image + sc.va, raw, sc.raw_off)) return false;
     }
@@ -574,11 +575,19 @@ u64 new_base(u64 size) {
     return next;
 }
 
+// The size that the copy is known by. Copies made before 0.6.5 lack what is behind a section's size in its last page (lay_out): where there
+// is such a thing, the size is another one, and the copy is made anew.
+u32 size_in_origin(const ImageInfo& img) {
+    for (auto& s : img.sections)
+        if (s.vsize && s.raw_size > align_up(s.vsize, 0x200) && align_up(s.vsize, 0x200) % kPage) return img.size_of_image ^ 1;
+    return img.size_of_image;
+}
+
 int make_shared_image(const Section& sec, const std::string& name, Origin& o) {
     const ImageInfo& img = sec.img;
     const u64 size = align_up(img.size_of_image, kPage);
     const bool moves = img.reloc_rva && img.reloc_size;
-    o.image_size = img.size_of_image;
+    o.image_size = size_in_origin(img);
     void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) return -1;
     auto* image = static_cast<u8*>(p);
@@ -634,7 +643,7 @@ int shared_image(const Section& sec, Origin& o) {
         struct stat sb;
         if (fstat(fd, &sb) == 0 && sb.st_size >= static_cast<off_t>(align_up(sec.img.size_of_image, kPage) + kPage) &&
             pread(fd, &there, sizeof there, sb.st_size - static_cast<off_t>(kPage)) == sizeof there &&
-            there.path_len <= kPage - sizeof there && same_origin(o, there) && there.image_size == sec.img.size_of_image) {
+            there.path_len <= kPage - sizeof there && same_origin(o, there) && there.image_size == size_in_origin(sec.img)) {
             std::string from(there.path_len, '\0');
             if (pread(fd, from.data(), from.size(), sb.st_size - static_cast<off_t>(kPage) + sizeof there) ==
                     static_cast<ssize_t>(from.size()) && from == sec.host_path) {

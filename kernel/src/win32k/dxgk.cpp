@@ -57,12 +57,25 @@ constexpr u32 kLuidLow = 0x9A5E, kGpuLuidLow = 0x9A5F, kLuidHigh = 0;
 // The one that shows has the display: the software adapter where it is alone.
 constexpr u32 kAdapterInfo[2][5] = {{kGpu, kGpuLuidLow, kLuidHigh, 1, 0}, {kAdapter, kLuidLow, kLuidHigh, 0, 0}}, kAlone[5] = {kAdapter, kLuidLow, kLuidHigh, 1, 0};
 
+bool have_driver() {
+    static const bool yes = [] {
+        ResolvedPath rp;
+        return nt_success(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\pntd3d.dll", rp)) && rp.exists;
+    }();
+    return yes;
+}
+// POCKETNT_D3D9=warp: the processor draws for Direct3D 9 and DirectDraw, without our driver.
+bool old_by_warp() {
+    static const bool yes = [] {
+        const char* v = std::getenv("POCKETNT_D3D9");
+        return v && *v == 'w';
+    }();
+    return yes;
+}
 bool have_gpu() {
     static const bool yes = [] {
         const char* v = std::getenv("POCKETNT_GPU");  // 0: do without it
-        if ((v && *v == '0') || !gpu_usable()) return false;
-        ResolvedPath rp;
-        return nt_success(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\pntd3d.dll", rp)) && rp.exists;  // and the driver
+        return !(v && *v == '0') && gpu_usable() && have_driver();
     }();
     return yes;
 }
@@ -208,14 +221,11 @@ NTSYS(NtGdiDdDDIOpenAdapterFromLuid) {
     return st::SUCCESS;
 }
 // D3DKMT_OPENADAPTERFROMHDC {hDc, hAdapter@8 out, LUID@0xC out, source@0x14 out}. Direct3D 9 and DirectDraw find their adapter
-// this way: the GPU if there is one, as with 10 and 11. POCKETNT_D3D9=warp has the processor draw.
+// this way: the GPU if there is one, as with 10 and 11.
 NTSYS(NtGdiDdDDIOpenAdapterFromHdc) {
     u64 p = c.arg(0);
     if (!p) return st::INVALID_PARAMETER;
-    static const bool gpu = [] {
-        const char* v = std::getenv("POCKETNT_D3D9");
-        return !(v && *v == 'w') && have_gpu();
-    }();
+    const bool gpu = !old_by_warp() && have_gpu();
     *gp<u32>(p + 8) = gpu ? kGpu : kAdapter;
     gp<u32>(p + 0xC)[0] = gpu ? kGpuLuidLow : kLuidLow;
     gp<u32>(p + 0xC)[1] = kLuidHigh;
@@ -288,7 +298,8 @@ NTSYS(NtGdiDdDDIQueryAdapterInfo) {
     case 1:  // UMDRIVERNAME {version, name[260]}
         if (size < 0x20C) return st::BUFFER_TOO_SMALL;
         if (gpu && *gp<u32>(data) > 2) return 0xC000000F;  // for Direct3D 9, 10 and 11 only. STATUS_NO_SUCH_FILE
-        put(data + 4, gpu ? u"C:\\Windows\\System32\\pntd3d.dll" : u"C:\\Windows\\System32\\d3d10warp.dll");
+        // For DirectDraw (and 9) ours stands before WARP without a GPU, too: it does what WARP leaves out (d3d9.cpp).
+        put(data + 4, gpu || (!*gp<u32>(data) && !old_by_warp() && have_driver()) ? u"C:\\Windows\\System32\\pntd3d.dll" : u"C:\\Windows\\System32\\d3d10warp.dll");
         return st::SUCCESS;
     case 2: {  // UMOPENGLINFO {name[260], version, flags}: what opengl32.dll loads for OpenGL after 1.1
         if (size < 0x210) return st::BUFFER_TOO_SMALL;
@@ -763,6 +774,7 @@ NTSYS(NtGdiDdDDICreateAllocation) {
         o->driver = bytes_at(data, *gp<u32>(a + 0x18));
         o->size = o->what.size;
         o->memory = *gp<u64>(a + 8);
+        o->first = flags & 1 && !i;
         PN_TRACE("    allocation kind %u %ux%u format %u pitch %u: %u bytes", o->what.kind, o->what.width, o->what.height, o->what.format,
                  o->what.pitch, o->what.size);
         if (!o->memory) {
@@ -826,6 +838,8 @@ NTSYS(NtGdiDdDDILock2) {
     u64 p = c.arg(0);
     auto o = p ? find(gp<u32>(p)[1], Object::Allocation) : nullptr;
     if (!o) return st::INVALID_PARAMETER;
+    static std::atomic<u64> locks;
+    o->locked = ++locks;
     *gp<u64>(p + 0x10) = o->memory;
     return st::SUCCESS;
 }
@@ -1243,6 +1257,44 @@ static Window* whole_screen_window() {
     return nullptr;
 }
 
+// The surfaces of 8 bits that DirectDraw has for a screen with a palette: the one that is shown, or the newest of those behind it.
+static std::shared_ptr<Object> palette_surface(bool shown) {
+    std::shared_ptr<Object> best;
+    std::lock_guard lk(g_mu);
+    for (auto& [h, o] : g_objects)
+        if (o->type == Object::Allocation && o->what.format == 113 && o->memory && i32(o->what.width) == screen_w() && i32(o->what.height) == screen_h() &&
+            o->first == shown && (!best || o->locked > best->locked))
+            best = o;
+    return best;
+}
+
+bool dxgk::show_palette_surface(Call& c) {
+    if (!has_palette()) return false;
+    auto o = palette_surface(true);
+    if (!o) return false;
+    {
+        std::unique_lock lk(g_mu);  // what was drawn to it has to be there
+        g_work_done.wait_for(lk, std::chrono::milliseconds(500), [] {
+            return std::none_of(g_objects.begin(), g_objects.end(), [](auto& x) { return x.second->type == Object::Context && (x.second->pending || !x.second->work.empty()); });
+        });
+    }
+    std::vector<u32> made;
+    to_8_bits(o->what, o->memory, made);
+    UserGuard lock;
+    Window* w = whole_screen_window();
+    if (!w) return true;  // minimized
+    const u64 hwnd = w->hwnd;
+    put_on_screen(c, w);
+    if (!(w = window(hwnd))) return true;
+    Bitmap b;
+    b.width = i32(o->what.width), b.height = i32(o->what.height);
+    b.dib_bits = reinterpret_cast<u64>(made.data()), b.dib_stride = b.width * 4;
+    const u64 h = window_dc(w, false);
+    if (auto d = dc_get(h)) put_frame(*d, Rect{0, 0, w->client().width(), w->client().height()}, b, Rect{0, 0, b.width, b.height}, false);
+    release_dc(h);
+    return true;
+}
+
 // D3DKMT_PRESENT {hContext, hWindow@8, source@0x10, hSource@0x14, hDestination, colour@0x1C, destination rect@0x20,
 // source rect@0x30, sub rects@0x40, rects*@0x48, present count@0x50, interval@0x54, flags@0x58, ...}
 NTSYS(NtGdiDdDDIPresent) {
@@ -1252,6 +1304,10 @@ NTSYS(NtGdiDdDDIPresent) {
     u32 flags = p ? *gp<u32>(p + 0x58) : 0;
     PN_TRACE("    present to %llx, flags %x, interval %u, %u rects", static_cast<unsigned long long>(p ? *gp<u64>(p + 8) : 0), flags, p ? *gp<u32>(p + 0x54) : 0, p ? *gp<u32>(p + 0x40) : 0);
     if (!ctx || !src || !src->memory) return st::INVALID_PARAMETER;
+    // DirectDraw shows the surfaces behind the first one in colours that WARP has made of them. But WARP does not hear of the palette,
+    // so they are black: the surface itself is shown, as the first one is.
+    if (has_palette() && src->what.kind == 3 && src->what.format == 87 && i32(src->what.width) == screen_w() && i32(src->what.height) == screen_h())
+        if (auto o = palette_surface(false)) src = o;
     auto& a = src->what;
     // DXGI formats: B8G8R8A8, B8G8R8X8 and R8G8B8A8, each with their sRGB and typeless kin.
     bool bgra = (a.format >= 87 && a.format <= 88) || (a.format >= 90 && a.format <= 93), rgba = a.format >= 27 && a.format <= 29;
@@ -1445,8 +1501,8 @@ NTSYS(NtGdiDdDDICreateDCFromMemory) {
     u64 p = c.arg(0);
     if (!p || !*gp<u64>(p)) return st::INVALID_PARAMETER;
     u32 format = *gp<u32>(p + 8);
-    const bool deep = format == 21 || format == 22;  // A8R8G8B8, X8R8G8B8; the others are R5G6B5, X1R5G5B5 and A1R5G5B5
-    if (!deep && (format < 23 || format > 25)) {
+    const bool deep = format == 21 || format == 22, indexed = format == 41;  // A8R8G8B8, X8R8G8B8; P8; the others are R5G6B5, X1R5G5B5 and A1R5G5B5
+    if (!deep && !indexed && (format < 23 || format > 25)) {
         PN_INFO("[dxgk] a DC on format %u is not supported", format);
         return st::INVALID_PARAMETER;
     }
@@ -1455,9 +1511,15 @@ NTSYS(NtGdiDdDDICreateDCFromMemory) {
     b->height = gp<i32>(p + 0xC)[1];
     b->dib_bits = *gp<u64>(p);
     b->dib_stride = gp<u32>(p + 0xC)[2];
-    if (b->width <= 0 || b->height <= 0 || b->dib_stride / (deep ? 4 : 2) < u32(b->width)) return st::INVALID_PARAMETER;
+    if (b->width <= 0 || b->height <= 0 || b->dib_stride / (deep ? 4 : indexed ? 1 : 2) < u32(b->width)) return st::INVALID_PARAMETER;
     if (!deep) {
-        b->bpp = 16;
+        b->bpp = indexed ? 8 : 16;
+        if (indexed) {  // the surface's own colours, or those of the screen
+            const auto screen = screen_palette();
+            b->colors.assign(screen.begin(), screen.end());
+            if (const u64 own = *gp<u64>(p + 0x20))
+                for (u32 i = 0; i < 256; ++i) b->colors[i] = 0xFF000000 | gp<u8>(own)[4 * i] << 16 | gp<u8>(own)[4 * i + 1] << 8 | gp<u8>(own)[4 * i + 2];
+        }
         if (format == 23) b->masks[0] = 0xF800, b->masks[1] = 0x7E0;
         b->keeps = format == 25;
         b->shadow = true;

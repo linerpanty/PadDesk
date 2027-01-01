@@ -285,12 +285,17 @@ void Bitmap::load() {
 
 void Bitmap::store(i32 top, i32 bottom) {
     std::vector<u16> old(keeps ? size_t(width) : 0);
+    std::vector<u8> before(bpp == 8 ? size_t(width) : 0);
     for (i32 y = std::max(top, 0); y < std::min(bottom, height); ++y) {
         u16* row = reinterpret_cast<u16*>(dib_row(y));
         if (keeps) std::memcpy(old.data(), row, old.size() * 2);
+        if (bpp == 8) std::memcpy(before.data(), row, before.size());
         write_row(dib_row(y), width, bpp, colors, masks, pixels.data() + size_t(y) * width);
         for (size_t x = 0; x < old.size(); ++x)
             if (row[x] == (old[x] & 0x7FFF)) row[x] = old[x];
+        // Of two places in the table with one colour, a pixel that was not drawn on keeps its own.
+        for (i32 x = 0; x < i32(before.size()); ++x)
+            if (const u8 was = before[x], is = dib_row(y)[x]; was != is && was < colors.size() && is < colors.size() && colors[was] == colors[is]) dib_row(y)[x] = was;
     }
 }
 
