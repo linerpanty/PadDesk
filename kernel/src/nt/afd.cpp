@@ -256,6 +256,7 @@ void finish(Request& r, NTSTATUS s, u64 info) {  // net_mutex may be held, wait_
     auto f = r.file.lock();
     std::lock_guard lk(wait_mutex());
     const u64 own = r.apc ? r.iosb.own() : 0;
+    if (f && !f->synchronous()) r.iosb.direct();
     r.iosb.put(s, info);
     if (r.event) r.event->set(true);
     if (f) f->io_done = true;

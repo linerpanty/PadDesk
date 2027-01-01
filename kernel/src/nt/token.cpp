@@ -546,10 +546,14 @@ static NTSTATUS access_check(Call& c, u64 sd, u64 token, u32 desired, u64 map, u
     u32 asked = generic_rights(desired, gm), allowed = allowed_access(sd, *who, gm, self);
     bool maximum = asked & 0x02000000;
     asked &= ~0x02000000u;
-    u32 got = maximum ? (allowed == ~0u ? gm[3] | asked : allowed) : asked;
-    bool ok = (asked & ~allowed) == 0 && got != 0;
+    // The rules for auditing (ACCESS_SYSTEM_SECURITY) are no matter of the descriptor but of a privilege, SeSecurityPrivilege.
+    const bool audits = asked & 0x01000000, may_audit = audits && privilege_attributes(*who, 8) & 2;
+    asked &= ~0x01000000u;
+    u32 got = maximum ? (allowed == ~0u ? gm[3] | asked : allowed & ~0x01000000u) : asked;
+    if (may_audit) got |= 0x01000000;
+    bool ok = (asked & ~allowed) == 0 && got != 0 && audits == may_audit;
     *gp<u32>(granted) = ok ? got : 0;
-    *gp<u32>(status) = ok ? 0 : 0xC0000022;
+    *gp<u32>(status) = ok ? 0 : audits && !may_audit ? st::PRIVILEGE_NOT_HELD : st::ACCESS_DENIED;
     if (!ok) PN_INFO("[token] access check: asked %x, allowed %x, as account %d", asked, allowed, static_cast<int>(who->account));
     return st::SUCCESS;
 }

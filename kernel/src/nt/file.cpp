@@ -385,16 +385,18 @@ static std::shared_ptr<File> file_of(u64 h, NTSTATUS& s) { return ref_as<File>(h
 // what follows: the event, the APC, or a packet at the port the file is associated with.
 void complete_io(Call& c, u64 event, u64 iosb, NTSTATUS s, u64 info) {
     u64 apc = c.arg(2), ctx = c.arg(3);
-    const u64 own = apc ? LateStatus{iosb}.own() : 0;
-    put_iosb(iosb, s, info);
+    LateStatus status{iosb};
+    const u64 own = apc ? status.own() : 0;
     // On Windows, synchronous NT_ERROR returns (including STATUS_END_OF_FILE) never
     // signal the event or queue an APC / IOCP packet; callers treat them as completed
     // immediately and may free the OVERLAPPED / TP_IO right away.
-    if (s >= 0xC0000000) return;
+    if (s >= 0xC0000000) return put_iosb(iosb, s, info);
     std::shared_ptr<Event> ev;
     NTSTATUS es;
     if (event) ev = ref_as<Event>(event, ObjType::Event, es);
     auto f = ref_as<File>(c.arg(0), ObjType::File, es);
+    if (f && !f->synchronous()) status.direct();
+    status.put(s, info);
     std::lock_guard lk(wait_mutex());
     if (ev) ev->set(true);
     if (apc && c.th) c.th->apcs.push_back(Apc{apc, ctx, own, 0});
