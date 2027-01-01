@@ -2425,6 +2425,12 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     set_dword(*chrome, u"DefaultBrowserSettingEnabled", 0);
     set_dword(*chrome, u"RendererAppContainerEnabled", 0);
     set_dword(*chrome, u"BackgroundModeEnabled", 0);
+    // Office signs in through Windows' account broker on every Windows 10 and 11, and only asks for the version. The broker is a
+    // packaged app that does not run here, and all that Office says is "something went wrong" [4wp0s]. With this setting of
+    // its own it shows Microsoft's page itself, as it does on older versions. It reads it from the person's registry only.
+    RegNode* office = &their;
+    for (const char16_t* k : {u"Microsoft", u"Office", u"16.0", u"Common", u"ExperimentEcs", u"Overrides"}) office = &ensure(*office, k, false);
+    if (const char16_t* gate = u"Microsoft.Office.Identity.TestGate.DisableBrokerForOneAuth"; !reg_value(*office, gate)) set_sz(*office, gate, u"true");
 
     // What Windows writes here as it starts. Installers read it to choose their files, letter by letter.
     RegNode* vars = system.get();
