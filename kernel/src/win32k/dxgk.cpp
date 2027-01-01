@@ -607,7 +607,7 @@ NTSYS(NtGdiDdDDIGetDisplayModeList) {
         auto add = [&](u32 format) { all.push_back(mode_of(m.w, m.h, format)); };
         if (m.bits == 8) continue;  // is DirectDraw's
         if (m.bits == 16) add(23 /*R5G6B5*/);
-        else add(21 /*A8R8G8B8*/), add(32 /*A8B8G8R8*/);
+        else add(21 /*A8R8G8B8*/), add(32 /*A8B8G8R8*/), add(31 /*A2B10G10R10*/);  // some games ask for the last one only
     }
     const u64 out = *gp<u64>(p + 8);
     u32& count = *gp<u32>(p + 0x10);
