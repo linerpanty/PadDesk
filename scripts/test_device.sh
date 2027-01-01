@@ -237,6 +237,7 @@ if command -v zig >/dev/null; then
     guest pointers -luser32
     guest pointermove -luser32
     guest countergone -lpdh
+    guest mediacontrols -luser32
     guest dispatchidle -luser32
     guest printwindow -ld3d11 -ldxgi -lgdi32 -luser32
     guest canceled -lntdll

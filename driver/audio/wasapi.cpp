@@ -824,6 +824,11 @@ struct Factory final : Object<IClassFactory> {
     }
 };
 
+// Without names, for the media controls of a program (Windows.Media.MediaControl.dll): who wants to hear of keys such as "play", and who no
+// longer does. Nobody here sends them that way, but without these no program gets its controls, and some end for it.
+extern "C" HRESULT WINAPI PntMediaKeys(DWORD, IUnknown* who) { return who ? S_OK : E_POINTER; }
+extern "C" HRESULT WINAPI PntNoMediaKeys(IUnknown* who) { return who ? S_OK : E_POINTER; }
+
 // Two functions without a name, by which Windows' speech library asks for a part of a microphone that hears a word while the computer
 // sleeps. There is none. The library could not be loaded without them, and no program could speak.
 extern "C" HRESULT WINAPI PntDevicePart(IMMDevice*, void** out) {
