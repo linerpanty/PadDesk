@@ -2,13 +2,13 @@
 
 Android スマホ・タブレットで Windows アプリを使うための実行環境です。タスクバーを指で操作したり、画面を縦にして文書を読んだりできます。外部モニターにもデスクトップを映せます。パソコンや root 権限は不要です。
 
-**[PadDesk 0.3.19 をダウンロード](https://github.com/linerpanty/PadDesk/releases/tag/v0.3.19)**　·　[SHA-256](https://github.com/linerpanty/PadDesk/releases/download/v0.3.19/PadDesk.apk.sha256)　·　[初回セットアップ](docs/install.md)　·　[タブレットの設定](docs/tablet.md)　·　[変更履歴](CHANGELOG.md)
+**[PadDesk 0.3.20 をダウンロード](https://github.com/linerpanty/PadDesk/releases/latest)**　·　[SHA-256](https://github.com/linerpanty/PadDesk/releases/latest/download/PadDesk.apk.sha256)　·　[初回セットアップ](docs/install.md)　·　[タブレットの設定](docs/tablet.md)　·　[変更履歴](CHANGELOG.md)
 
-## 0.3.19 の変更点
+## 0.3.20 の変更点
 
-- 内蔵画面では、Windows の画面が Surface に直接描画されます。「☰ → ディスプレイ → 内蔵画面で Surface 描画を使う」をオフにすると、従来の方式に戻せます。
-- Surface の作成や描画に失敗した場合は、従来の方式に自動で切り替わります。
-- OpenGL で色や位置が崩れる問題と、Direct3D 9 でシェーダーの読み込み順によって描画結果が変わる問題を修正しました。
+Direct3D 9 の一部のゲームを全画面で起動すると、ゲームが終了する問題を修正しました。
+
+Xiaomi Pad Mini で Steam 版 LIMBO を全画面で起動し、移動、ジャンプ、メニュー操作、終了後のデスクトップ復帰を確認しました。 [実機での確認結果](docs/programs.md)
 
 ## 使い方
 
@@ -23,7 +23,7 @@ Android スマホ・タブレットで Windows アプリを使うための実行
 
 内蔵画面で GPU を使って全画面表示する場合は、「☰ → ディスプレイ → 解像度 → 自動」を選びます。たとえば 2560 × 1600 の画面では、縦横比を保ったまま 1920 × 1200 で描画され、画素数が約 44% 減ります。分割画面、外部モニター、CPU 描画にはこの設定は適用されません。
 
-[解像度と拡大率を選ぶ](docs/tablet.md#解像度を選ぶ)　·　[タッチ操作と右クリック](docs/use.md#タッチ操作)　·　[キーボードとマウス](docs/use.md#キーボードマウストラックパッド)　·　[ファイル共有](docs/use.md#ファイル)
+[内蔵画面の描画方式を選ぶ](docs/tablet.md#内蔵画面の描画方式を選ぶ)　·　[解像度と拡大率を選ぶ](docs/tablet.md#解像度を選ぶ)　·　[タッチ操作と右クリック](docs/use.md#タッチ操作)　·　[キーボードとマウス](docs/use.md#キーボードマウストラックパッド)　·　[ファイル共有](docs/use.md#ファイル)
 
 Steam やブラウザーの使用中に Windows が突然終了する場合は、対応端末で Android の「開発者向けオプション」→ **「子プロセスの制限を無効化」** をオンにすることを推奨します。この設定は端末全体に適用されます。メモリ不足による終了は防げません。[設定手順](docs/use.md#android-が-windows-を終了するとき)
 
@@ -33,7 +33,7 @@ Steam やブラウザーの使用中に Windows が突然終了する場合は�
 
 **動作条件**　Android 10 以降の ARM64 端末、4 KB のメモリページ、約 14 GB の空き容量、Windows 11 のライセンスが必要です。16 KB ページの端末では Windows を起動できません。
 
-1. [0.3.19 のリリース](https://github.com/linerpanty/PadDesk/releases/tag/v0.3.19)の案内に沿って **PadDesk.apk** をダウンロードします。
+1. [最新版のリリース](https://github.com/linerpanty/PadDesk/releases/latest)の案内に沿って **PadDesk.apk** をダウンロードします。
 2. 初回は Windows の言語を選び、ライセンス条項を確認して「ダウンロードしてインストール」をタップします。Microsoft から Windows イメージ（約 6.4 GB）がダウンロードされます。APK に Windows は含まれません。
 3. PadDesk を更新する場合は、作業を保存し、アプリを終了してから APK を開き、「更新」を選びます。**アンインストールすると、アプリ内のファイルと Windows 環境が削除されます。**
 
