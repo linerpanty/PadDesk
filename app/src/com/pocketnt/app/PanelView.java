@@ -1016,17 +1016,40 @@ final class PanelView extends View {
             syncExternalCursor();
         }
         link.cause = Link.nameOf(e);
-        link.pointer((int) dx, (int) dy, buttons);
+        mouseX = (int) dx;
+        mouseY = (int) dy;
+        link.pointer(mouseX, mouseY, buttons);
         return true;
     }
+
+    private int mouseX, mouseY;  // where a mouse was last
 
     private static int buttonsOf(MotionEvent e) {
         if (e.getActionMasked() == MotionEvent.ACTION_CANCEL) return 0;
         int pressed = e.getButtonState(), buttons = 0;
         if ((pressed & MotionEvent.BUTTON_PRIMARY) != 0) buttons |= 1;
-        if ((pressed & MotionEvent.BUTTON_SECONDARY) != 0) buttons |= 2;
+        if ((pressed & MotionEvent.BUTTON_SECONDARY) != 0) {
+            buttons |= 2;
+            rightSeen = true;
+        }
         if ((pressed & MotionEvent.BUTTON_TERTIARY) != 0) buttons |= 4;
+        if (rightIsBack) buttons |= 2;
         return buttons;
+    }
+
+    private static boolean rightSeen;    // a mouse's right button came as what it is
+    private static boolean rightIsBack;  // and here as Back, and is down now
+
+    /**
+     * Some phones make Back of a mouse's right button, and the app would be left. It is the right button for Windows, unless this
+     * phone has sent one before: then Back is a button at the side of the mouse, which does nothing.
+     */
+    boolean backOfMouse(KeyEvent e) {
+        if (e.getKeyCode() != KeyEvent.KEYCODE_BACK || !e.isFromSource(InputDevice.SOURCE_MOUSE) || fromKeyboard(e)) return false;
+        if (link == null || rightSeen || e.getRepeatCount() > 0) return true;
+        rightIsBack = e.getAction() == KeyEvent.ACTION_DOWN;
+        link.pointer(mouseX, mouseY, rightIsBack ? 2 : 0);
+        return true;
     }
 
     // ---- A mouse or trackpad that is captured ----
