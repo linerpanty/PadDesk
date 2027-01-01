@@ -12,18 +12,27 @@ namespace sm9 {
 u32 link(u32 usage, u32 index) {
     if (usage == Position || usage == PositionT) return index ? kNoLink : 0;
     if (usage == Color && index < 2) return kColor + index;
-    if (usage == TexCoord && index < 16) return kTexCoord + index;
+    if (usage == TexCoord && index < 8) return kTexCoord + index;
     if (usage == Fog && !index) return kFog;
     if (usage == PointSize && !index) return kSize;
+    // Everything else is rare, and shaders are translated apart from each other: a value keeps the register it got when it first
+    // occurred, for all shaders. These registers are the coordinates' 8 to 15 and kOther and on: a coordinate has its own while
+    // nothing else is in it, the others begin at kOther and go on from the last coordinate's down.
     static std::mutex mu;
-    static std::vector<u32> seen;
+    static u32 owner[kClip];  // what is in a register, and 1; 0: nothing
     std::lock_guard l(mu);
-    const u32 what = usage << 8 | index;
-    for (size_t i = 0; i < seen.size(); ++i)
-        if (seen[i] == what) return kOther + u32(i);
-    if (seen.size() == kClip - kOther) return kNoLink;
-    seen.push_back(what);
-    return kOther + u32(seen.size()) - 1;
+    const u32 what = (usage << 8 | index) + 1;
+    const auto rare = [](u32 r) { return (r >= kTexCoord + 8 && r < kFog) || (r >= kOther && r < kClip); };
+    for (u32 r = kTexCoord + 8; r < kClip; ++r)
+        if (rare(r) && owner[r] == what) return r;
+    u32 to = kNoLink;
+    if (usage == TexCoord && index < 16 && !owner[kTexCoord + index]) to = kTexCoord + index;
+    for (u32 r = kOther; to == kNoLink && r < kClip; ++r)
+        if (!owner[r]) to = r;
+    for (u32 r = kFog; to == kNoLink && r-- > kTexCoord + 8;)
+        if (!owner[r]) to = r;
+    if (to != kNoLink) owner[to] = what;
+    return to;
 }
 
 namespace {
