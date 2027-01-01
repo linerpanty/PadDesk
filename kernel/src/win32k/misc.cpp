@@ -640,10 +640,12 @@ NTSYS(NtUserEndDeferWindowPosEx) {
 NTSYS(NtUserSetLayeredWindowAttributes) {
     Window* w = window(c.arg(0));
     if (!w) return 0;
+    const bool framed = w->opaque_frame();
     w->colorkey = to_pixel(c.arg32(1) & 0xFFFFFF);
     w->alpha = (c.arg32(3) & 2) ? static_cast<u8>(c.arg32(2)) : 255;
     w->layered = static_cast<u8>(0x80 | (c.arg32(3) & 3) | 8);
     if (w->own_picture) w->own_picture = false, ++layout_generation();  // its DCs draw again
+    if (framed != w->opaque_frame() && w->top_level() && (w->style() & WS_CAPTION) == WS_CAPTION) draw_frame(w);
     damage(w);
     return 1;
 }

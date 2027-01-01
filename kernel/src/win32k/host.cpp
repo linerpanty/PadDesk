@@ -553,7 +553,7 @@ void show_layers(Window* w, const Rect& r0) {
 Rect visible_frame(Window* w) {
     const u32 s = w->style();
     if ((s & WS_CAPTION) != WS_CAPTION || (s & (WS_MINIMIZE | WS_MAXIMIZE)) ||
-        w->layered || w->has_shape || w->server_proc || w->own_picture || see_through(w) || w->view_w) return {};
+        !w->opaque_frame() || w->has_shape || w->server_proc || w->own_picture || see_through(w) || w->view_w) return {};
     Rect r = w->rect(), c = w->client();
     if (c.empty() || r.width() < dp(32) || r.height() < dp(32)) return {};
     const i32 inset = std::max(0, frame_width(w) - 1);
