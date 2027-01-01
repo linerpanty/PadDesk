@@ -553,6 +553,14 @@ std::mutex g_arena_mu;
 Arena g_arenas[kMaxArenas];
 std::atomic<u32> g_arena_count{0};
 
+// The program names places in its commands: `bytes` there that lie in an arena's mapping, or nothing.
+u8* arena_at(Place p, u64 bytes) {
+    if (p.arena >= std::size(g_arenas)) return nullptr;
+    const Arena& a = g_arenas[p.arena];
+    if (!a.map || p.offset > a.size || bytes > a.size - p.offset) return nullptr;
+    return a.map + p.offset;
+}
+
 #ifdef __APPLE__
 constexpr int MAP_POPULATE = 0;
 int linux_memory(u64, bool&) { return -1; }
@@ -1116,12 +1124,20 @@ struct State {
 
 template <typename V>
 struct Table {
+    static constexpr u32 kMost = 1u << 22;  // the driver gives numbers out again, or makes few
     std::vector<std::shared_ptr<V>> at;
-    std::shared_ptr<V>& operator[](u32 i) {
-        if (i >= at.size()) at.resize(i + 64);
+    std::shared_ptr<V>& operator[](u32 i) {  // for what is made: only then the table grows
+        if (i >= at.size()) {
+            if (i >= kMost) die("an object's number is out of range", int(i));
+            at.resize(size_t(i) + 64);
+        }
         return at[i];
     }
     V* get(u32 i) { return i && i < at.size() ? at[i].get() : nullptr; }
+    std::shared_ptr<V> find(u32 i) const { return i < at.size() ? at[i] : nullptr; }
+    void drop(u32 i) {
+        if (i < at.size()) at[i] = nullptr;
+    }
 };
 Table<Image> g_images;
 Table<Buffer> g_buffers;
@@ -1286,16 +1302,18 @@ std::deque<Submission*> g_running;
 std::vector<Submission*> g_idle;
 
 void sync_range(const Place& p, u64 size, bool to_gpu) {
+    if (p.arena >= std::size(g_arenas)) return;
     auto& a = g_arenas[p.arena];
     if (!a.cached) return;
     u64 atom = std::max<u64>(g_props.limits.nonCoherentAtomSize, 1), start = p.offset / atom * atom, end = std::min(a.size, (p.offset + size + atom - 1) / atom * atom);
+    if (start >= end) return;
     VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, a.memory, start, end - start};
     if (to_gpu) vkFlushMappedMemoryRanges(g_dev, 1, &r);
     else vkInvalidateMappedMemoryRanges(g_dev, 1, &r);
 }
 
 void finish_query(const Finished& q) {
-    auto* out = reinterpret_cast<QueryResult*>(g_arenas[q.to.arena].map + q.to.offset);
+    auto* out = reinterpret_cast<QueryResult*>(arena_at(q.to, 2 * sizeof(u64)));  // the two that are written
     u64 sum[2] = {q.value[0], q.value[1]};
     for (auto& s : q.slots) {
         u64 v[2] = {};
@@ -1303,6 +1321,7 @@ void finish_query(const Finished& q) {
         vkGetQueryPoolResults(g_dev, s->in, s->at, 1, n, v, n, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
         sum[0] += v[0], sum[1] += v[1];
     }
+    if (!out) return;
     out->value[0] = q.type == QueryType::OcclusionAny ? sum[0] != 0 : sum[0];
     out->value[1] = sum[1];
 }
@@ -1310,9 +1329,12 @@ void finish_query(const Finished& q) {
 // Programs have depth of 24 bits in their memory, and stencil or nothing in the other 8. Where the GPU has 32 bits instead, as a floating
 // point number, they are converted there: after they are read, or before the GPU gets them, and then back.
 void convert(const Depths& d, bool to_float) {
+    if (!d.w || !d.h || !d.d) return;
+    u8* const all = arena_at(d.at, u64(d.d - 1) * d.slice_pitch + u64(d.h - 1) * d.row_pitch + u64(d.w) * 4);
+    if (!all) return;
     for (u32 z = 0; z < d.d; ++z)
         for (u32 y = 0; y < d.h; ++y) {
-            u8* row = g_arenas[d.at.arena].map + d.at.offset + z * d.slice_pitch + y * d.row_pitch;
+            u8* row = all + u64(z) * d.slice_pitch + u64(y) * d.row_pitch;
             for (u32 x = 0; x < d.w; ++x, row += 4) {
                 u32 v;
                 float f;
@@ -1377,6 +1399,7 @@ void track(Place p, u64 size, bool written = false) {
 void track_transfer(Place p, u64 bytes, bool written) {
     // Even coherent readbacks need the transfer-to-host barrier before the fence.
     if (written) g_now->host_read = true;
+    if (p.arena >= std::size(g_arenas)) return;
     if (g_arenas[p.arena].sync_cache) track(p, bytes, written);
     if (!g_arenas[p.arena].cached) return;
     sync_range(p, bytes, true);
@@ -2274,11 +2297,30 @@ struct Context {
 std::unordered_map<u32, std::unique_ptr<Context>> g_contexts;
 Context* g_ctx;
 
+// Whether a view is drawn to now: the pipeline has its format.
+bool targets_have(const TargetsCmd& t, u32 view) {
+    return view && (t.depth == view || std::find(t.target, t.target + 8, view) != t.target + 8);
+}
+
+// The dynamic state, in the parts that change together (set_state). An older GPU has most of it in the pipeline:
+// there any of them means all.
+enum : u8 { kStateViewport = 1, kStateRaster = 2, kStateDepth = 4, kStateBlend = 8, kStateAll = 15 };
+
+// What of a rasterizer state the pipeline is made with (prepare_pipeline), and whether it has a scissor: the
+// rest is set while drawing.
+struct RasterBaked {
+    u32 fill, clip, bias, forced, scissor;
+};
+RasterBaked baked_of(const State<RasterCmd>* r) {
+    if (!r) return {3, 1, 0, 0, 0};
+    return {r->is.fill, r->is.depth_clip, r->is.bias || r->is.slope != 0, r->is.forced, r->is.scissor != 0};
+}
+
 // What the command buffer has. Everything is set again when `g_fresh` says so.
 struct Recorded {
     bool rendering = false;
     bool fresh = true;       // nothing is set in this command buffer
-    bool state = true;       // some dynamic state changed
+    u8 state = kStateAll;    // the dynamic state that changed
     bool vertices = true;
     bool pipeline_dirty = true;
     VkPipeline pipeline = {};
@@ -2475,10 +2517,10 @@ VkSampleCountFlagBits samples_of(u32 n) { return VkSampleCountFlagBits(n ? n : 1
 bool begin_rendering(u32 general_mask = 0) {
     auto& t = g_ctx->targets;
     if (g_rec.rendering) return true;
-    std::shared_ptr<View> c[8], d = t.depth ? g_views[t.depth] : nullptr;
+    std::shared_ptr<View> c[8], d = t.depth ? g_views.find(t.depth) : nullptr;
     u32 n = 0;
     for (u32 i = 0; i < 8; ++i)
-        if (t.target[i] && (c[i] = g_views[t.target[i]])) n = i + 1;
+        if (t.target[i] && (c[i] = g_views.find(t.target[i]))) n = i + 1;
     // A clear of a view that is not among them could be of the same image.
     for (auto& x : g_clears) {
         bool here = x.view == d;
@@ -2564,6 +2606,7 @@ VkImageView view_as(View& v, u32 dimension) {
 }
 
 void create_view(const ViewCmd& c) {
+    if (c.counter.arena >= kMaxArenas) return;
     auto v = std::make_shared<View>();
     v->is = c;
     Format f = format_of(c.format);
@@ -2577,7 +2620,7 @@ void create_view(const ViewCmd& c) {
         v->in.parts = std::clamp<u32>(u32((u64(c.count) + v->in.prefix + (1u << g_view_bits) - 1) >> g_view_bits), 1, dxbc::kMostParts);
     }
     if (c.dimension != dxbc::Buffer) {
-        auto im = g_images[c.resource];
+        auto im = g_images.find(c.resource);
         if (!im) return;
         v->image = im;
         v->view = make_view(c, *im, c.dimension, &v->format);
@@ -2797,7 +2840,8 @@ void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipeli
 }
 
 void touch_all() {  // a new command buffer, or another context
-    g_rec.fresh = g_rec.state = g_rec.vertices = g_rec.pipeline_dirty = true;
+    g_rec.fresh = g_rec.vertices = g_rec.pipeline_dirty = true;
+    g_rec.state = kStateAll;
     g_rec.pipeline = {};
     g_rec.layout = {};
     if (g_ctx)
@@ -2996,41 +3040,51 @@ bool prepare_pipeline() {
 
 void set_state() {
     auto& x = *g_ctx;
-    VkViewport v[16];
-    VkRect2D r[16];
-    u32 n = viewport_count(x.viewports.count, !g_old && g_can.multiViewport, g_props.limits.maxViewports);
+    const u8 what = g_old ? u8(kStateAll) : g_rec.state;
+    g_rec.state = 0;
     auto* raster = g_rasters.get(x.raster);
-    for (u32 i = 0; i < n; ++i) {
-        auto* f = x.viewports.v[i];  // x, y, width, height, near, far; y grows the other way
-        bool there = i < x.viewports.count && f[2] > 0 && f[3] > 0;
-        v[i] = there ? VkViewport{f[0], f[1] + f[3], f[2], -f[3], f[4], f[5]} : VkViewport{0, 1, 1, -1, 0, 1};
-        // The pixels whose middle is in the viewport. PowerVR draws a little past its edge otherwise.
-        auto edge = [](float at) { return int(std::clamp(std::ceil(at - 0.5f), 0.f, 32768.f)); };
-        int l = edge(f[0]), t = edge(f[1]), right = edge(f[0] + f[2]), bottom = edge(f[1] + f[3]);
-        if (raster && raster->is.scissor) {
-            auto* q = x.scissors.r[i];
-            if (i >= x.scissors.count) there = false;
-            else l = std::max(l, q[0]), t = std::max(t, q[1]), right = std::min(right, q[2]), bottom = std::min(bottom, q[3]);
+    if (what & kStateViewport) {
+        VkViewport v[16];
+        VkRect2D r[16];
+        u32 n = viewport_count(x.viewports.count, !g_old && g_can.multiViewport, g_props.limits.maxViewports);
+        for (u32 i = 0; i < n; ++i) {
+            auto* f = x.viewports.v[i];  // x, y, width, height, near, far; y grows the other way
+            bool there = i < x.viewports.count && f[2] > 0 && f[3] > 0;
+            v[i] = there ? VkViewport{f[0], f[1] + f[3], f[2], -f[3], f[4], f[5]} : VkViewport{0, 1, 1, -1, 0, 1};
+            // The pixels whose middle is in the viewport. PowerVR draws a little past its edge otherwise.
+            auto edge = [](float at) { return int(std::clamp(std::ceil(at - 0.5f), 0.f, 32768.f)); };
+            int l = edge(f[0]), t = edge(f[1]), right = edge(f[0] + f[2]), bottom = edge(f[1] + f[3]);
+            if (raster && raster->is.scissor) {
+                auto* q = x.scissors.r[i];
+                if (i >= x.scissors.count) there = false;
+                else l = std::max(l, q[0]), t = std::max(t, q[1]), right = std::min(right, q[2]), bottom = std::min(bottom, q[3]);
+            }
+            there = there && right > l && bottom > t;
+            r[i] = there ? VkRect2D{{l, t}, {u32(right - l), u32(bottom - t)}} : VkRect2D{};
         }
-        there = there && right > l && bottom > t;
-        r[i] = there ? VkRect2D{{l, t}, {u32(right - l), u32(bottom - t)}} : VkRect2D{};
+        if (g_old) {
+            vkCmdSetViewport(g_cmd, 0, 1, v);
+            vkCmdSetScissor(g_cmd, 0, 1, r);
+        } else {
+            vkCmdSetViewportWithCount(g_cmd, n, v);
+            vkCmdSetScissorWithCount(g_cmd, n, r);
+        }
     }
-    vkCmdSetBlendConstants(g_cmd, x.factor);
-    vkCmdSetDepthBias(g_cmd, raster ? float(raster->is.bias) : 0, raster && g_can.depthBiasClamp ? raster->is.clamp : 0, raster ? raster->is.slope : 0);
+    if (what & kStateBlend) vkCmdSetBlendConstants(g_cmd, x.factor);
+    if (what & kStateRaster)
+        vkCmdSetDepthBias(g_cmd, raster ? float(raster->is.bias) : 0, raster && g_can.depthBiasClamp ? raster->is.clamp : 0, raster ? raster->is.slope : 0);
     if (g_old) {
-        vkCmdSetViewport(g_cmd, 0, 1, v);
-        vkCmdSetScissor(g_cmd, 0, 1, r);
         auto* d = g_depths.get(x.depth);
         vkCmdSetStencilReference(g_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, x.stencil_ref);
         vkCmdSetStencilCompareMask(g_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, d ? d->is.read_mask : 0xFF);
         vkCmdSetStencilWriteMask(g_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, d ? d->is.write_mask : 0xFF);
-        g_rec.state = false;
         return;
     }
-    vkCmdSetViewportWithCount(g_cmd, n, v);
-    vkCmdSetScissorWithCount(g_cmd, n, r);
-    vkCmdSetCullMode(g_cmd, !raster || raster->is.cull == 3 ? VK_CULL_MODE_BACK_BIT : raster->is.cull == 2 ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE);
-    vkCmdSetFrontFace(g_cmd, raster && raster->is.ccw ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE);
+    if (what & kStateRaster) {
+        vkCmdSetCullMode(g_cmd, !raster || raster->is.cull == 3 ? VK_CULL_MODE_BACK_BIT : raster->is.cull == 2 ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE);
+        vkCmdSetFrontFace(g_cmd, raster && raster->is.ccw ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE);
+    }
+    if (!(what & kStateDepth)) return;
     auto* d = g_depths.get(x.depth);
     bool has = x.targets.depth != 0;
     vkCmdSetDepthTestEnable(g_cmd, has && (!d || d->is.enable));
@@ -3045,7 +3099,6 @@ void set_state() {
         vkCmdSetStencilOp(g_cmd, back ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT, kStencilOps[f.fail % 9], kStencilOps[f.pass % 9], kStencilOps[f.depth_fail % 9],
                           f.func ? VkCompareOp(f.func - 1) : VK_COMPARE_OP_ALWAYS);
     }
-    g_rec.state = false;
 }
 
 VkBuffer g_zeros;  // reads as nought
@@ -3070,7 +3123,8 @@ void set_vertices() {
     if (n < g_props.limits.maxVertexInputBindings) b[n] = g_zeros, o[n] = stride[n] = 0, ++n;  // what a shader reads that the layout does not have
     if (g_old) vkCmdBindVertexBuffers(g_cmd, 0, n, b, o);
     else {
-        if (lacks("strides")) std::reverse(stride, stride + n);
+        static const bool reversed = lacks("strides");  // for development: asked once, not for every draw
+        if (reversed) std::reverse(stride, stride + n);
         vkCmdBindVertexBuffers2(g_cmd, 0, n, b, o, nullptr, stride);
     }
     if (Buffer* q = use_buffer(x.index))
@@ -3375,7 +3429,11 @@ struct Streaming {
             const u32* v = corner[c] + 1;
             for (auto& s : so.so) {
                 if (s.reg == 0xFF) continue;
-                if (s.stream == stream && buffer[s.slot & 3]) memcpy(g_arenas[buffer[s.slot & 3]->at.arena].map + buffer[s.slot & 3]->at.offset + at[s.slot & 3] + s.offset, v, s.count * 4);
+                if (s.stream == stream && buffer[s.slot & 3]) {  // an entry may say more than its buffer's stride
+                    const Place b = buffer[s.slot & 3]->at;
+                    const u64 to = u64(b.offset) + at[s.slot & 3] + s.offset;
+                    if (u8* p = to <= ~0u ? arena_at({b.arena, u32(to)}, u64(s.count) * 4) : nullptr) memcpy(p, v, s.count * 4);
+                }
                 v += s.count;
             }
             for (u32 i = 0; i < 4; ++i)
@@ -3452,13 +3510,13 @@ void stream_out(const DrawCmd& k) {
             for (u32 i = 0; i < 4; ++i)
                 if (out.buffer[i]) {
                     sync_range(x.streams.counter[i], 4, false);
-                    memcpy(&out.at[i], g_arenas[x.streams.counter[i].arena].map + x.streams.counter[i].offset, 4);
+                    if (const u8* p = arena_at(x.streams.counter[i], 4)) memcpy(&out.at[i], p, 4);
                 }
         for (u32 i = 0; i < n; ++i) out.record(map + u64(i) * m->is.record, m->is.words, m->is.corners);
     }
     for (u32 i = 0; i < 4; ++i)
         if (out.buffer[i]) {
-            memcpy(g_arenas[x.streams.counter[i].arena].map + x.streams.counter[i].offset, &out.at[i], 4);
+            if (u8* p = arena_at(x.streams.counter[i], 4)) memcpy(p, &out.at[i], 4);
             sync_range(x.streams.counter[i], 4, true);
             sync_range(out.buffer[i]->at, out.buffer[i]->size, true);
         }
@@ -3573,6 +3631,14 @@ VkBufferImageCopy region(const TransferCmd& c, const Image& im) {
     return r;
 }
 
+// Whether a transfer lies in its image. The program's numbers go into sizes here, and to the GPU as they are.
+bool fits(const TransferCmd& k, const Image& im) {
+    if (k.mip >= 32 || k.mip >= std::max(1u, im.is.mips) || k.layer >= (im.is.dimension == 3 ? 1u : std::max(1u, im.is.layers))) return false;
+    const u32 w = im.width(k.mip), h = im.height(k.mip), d = im.depth(k.mip);
+    if (k.x >= w || k.y >= h || k.z >= d) return false;
+    return k.w <= ((w - k.x + 3) & ~3u) && k.h <= ((h - k.y + 3) & ~3u) && k.d <= d - k.z;  // whole blocks may reach over the edge
+}
+
 void upload_decoded(const TransferCmd& k, Image& im, const u8* data) {
     static constexpr u32 kTexel[8] = {0, 4, 4, 4, 1, 2, 8, 4};
     u32 which = im.format.decode, texel = kTexel[which], block = im.format.bytes, bw = (k.w + 3) / 4, bh = (k.h + 3) / 4;
@@ -3623,6 +3689,8 @@ void upload_decoded(const TransferCmd& k, Image& im, const u8* data) {
 
 // Between three 32-bit numbers of the program and the four that the image has (g_no_rgb32).
 void transfer_padded(const TransferCmd& k, Image& im, bool up) {
+    u8* const all = arena_at(k.at, u64(k.d - 1) * k.slice_pitch + u64(k.h - 1) * k.row_pitch + u64(k.w) * 12);
+    if (!all) return;
     ScratchSlice s = scratch(u64(k.w) * k.h * k.d * 16);
     VkBufferImageCopy r = region(k, im);
     r.bufferOffset = s.offset;
@@ -3637,7 +3705,7 @@ void transfer_padded(const TransferCmd& k, Image& im, bool up) {
     auto* ours = static_cast<u8*>(s.map);
     for (u32 z = 0; z < k.d; ++z)
         for (u32 y = 0; y < k.h; ++y) {
-            u8* theirs = g_arenas[k.at.arena].map + k.at.offset + u64(z) * k.slice_pitch + u64(y) * k.row_pitch;
+            u8* theirs = all + u64(z) * k.slice_pitch + u64(y) * k.row_pitch;
             for (u32 x = 0; x < k.w; ++x, ours += 16, theirs += 12) memcpy(up ? ours : theirs, up ? theirs : ours, 12);
         }
     if (up) {
@@ -3693,10 +3761,15 @@ void copy_bc1(const CopyImageCmd& k, Image& to, Image& from) {
     }
 }
 
+bool lacks_zero() {  // for development, and asked once: the environment is not read for every image
+    static const bool is = lacks("zero");
+    return is;
+}
+
 // Blocks cannot be cleared, only written. A few of them are enough: they are copied to one place after the other.
 void clear_astc(Image& im) {
     constexpr u32 kSide = 256;
-    const u16 full = lacks("zero") ? 0xFFFF : 0;
+    const u16 full = lacks_zero() ? 0xFFFF : 0;
     const u16 block[8] = {0xFDFC, 0xFFFF, 0xFFFF, 0xFFFF, full, 0, full, full};  // one color
     const u32 n = (std::min(im.width(0), kSide) + 3) / 4 * ((std::min(im.height(0), kSide) + 3) / 4);
     ScratchSlice s = scratch(u64(n) * sizeof block);
@@ -3788,7 +3861,7 @@ void create_image(const ImageCmd& c) {
         transition(*im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         const VkImageSubresourceRange all{im->aspects(), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
         VkClearColorValue none{};
-        if (lacks("zero")) none = {{1, 0, 1, 1}};
+        if (lacks_zero()) none = {{1, 0, 1, 1}};
         const VkClearDepthStencilValue near{};
         if (im->aspects() & VK_IMAGE_ASPECT_COLOR_BIT) vkCmdClearColorImage(g_cmd, im->image, im->layout, &none, 1, &all);
         else vkCmdClearDepthStencilImage(g_cmd, im->image, im->layout, &near, 1, &all);
@@ -4038,9 +4111,10 @@ bool copy_direct_slot(const RestoreDirectCmd& c, VkImage src, Image* im) {
         if (const auto& s = g_direct.slots[f.slot % kDirectSlots]; g_direct.id && g_direct.id == f.swap_id && s.w == f.width && s.h == f.height &&
             s.serial == f.serial && s.layout == VK_IMAGE_LAYOUT_GENERAL) from = s.image;
     }
+    const u64 bytes = u64(f.pitch) * f.height;
+    if (from && !arena_at(f.at, bytes)) from = {};
     if (from) {
         outside();
-        const u64 bytes = u64(f.pitch) * f.height;
         VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                                VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, from, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
@@ -4066,7 +4140,7 @@ bool copy_direct_slot(const RestoreDirectCmd& c, VkImage src, Image* im) {
 }
 
 void present(const PresentCmd& c) {
-    if (!c.width || !c.height) return;
+    if (!c.width || !c.height || c.to.arena >= kMaxArenas) return;
     Image* im = g_images.get(c.image);
     if (!im) return;
     outside();
@@ -4178,17 +4252,27 @@ void destroy_later(Table<T>& t, u32 id) {
 
 // ---- the commands ----
 
+// The ring is the program's to write: a command is at least what its kind says, and what follows that is counted
+// against `size`, which the loop has checked against the ring.
 template <typename T>
-const T& as(const Command* c) { return *static_cast<const T*>(c); }
+const T& as(const Command* c, u32 size) {
+    if (size < sizeof(T)) die("a command is too short", int(size));
+    return *static_cast<const T*>(c);
+}
 
+// A command whose numbers are not what the driver writes is left out.
+void refuse(Op op, const char* what) {
+    static u32 told = 0;
+    if (told < 32) ++told, log("[gpu] command %u is left out: %s", u32(op), what);
+}
 
-void run(const Command* c) {
+void run(const Command* c, const Op op, const u32 size) {
     auto& x = *g_ctx;
-    switch (c->op) {
+    switch (op) {
     case Op::Pad: break;
-    case Op::Flush: flush(as<FlushCmd>(c).serial); break;
+    case Op::Flush: flush(as<FlushCmd>(c, size).serial); break;
     case Op::Context: {
-        auto& k = as<ContextCmd>(c);
+        auto& k = as<ContextCmd>(c, size);
         flush_clears();
         end_rendering();
         if (k.end) {
@@ -4206,37 +4290,45 @@ void run(const Command* c) {
     }
     case Op::Present:
         drain_direct_retired();  // also where no frame ever went to the images that were made
-        present(as<PresentCmd>(c));
+        present(as<PresentCmd>(c, size));
         break;
-    case Op::DirectPresent: direct_present(as<DirectPresentCmd>(c)); break;
-    case Op::RestoreDirect: restore_direct(as<RestoreDirectCmd>(c)); break;
+    case Op::DirectPresent: direct_present(as<DirectPresentCmd>(c, size)); break;
+    case Op::RestoreDirect: restore_direct(as<RestoreDirectCmd>(c, size)); break;
     case Op::BindDirectHistory: {
-        const auto& k = as<BindDirectHistoryCmd>(c);
+        const auto& k = as<BindDirectHistoryCmd>(c, size);
         if (k.source != k.target && g_images.get(k.source) && g_images.get(k.target))
-            g_histories[k.source] = {g_images[k.target], k.target, k.swap_id, k.serial, false};
+            g_histories[k.source] = {g_images.find(k.target), k.target, k.swap_id, k.serial, false};
         break;
     }
 
-    case Op::CreateImage: create_image(as<ImageCmd>(c)); break;
+    case Op::CreateImage: create_image(as<ImageCmd>(c, size)); break;
     case Op::DestroyImage: {
-        u32 id = as<ObjectCmd>(c).id;
+        u32 id = as<ObjectCmd>(c, size).id;
         flush_clears();
-        if (auto im = g_images[id]) {
+        if (auto im = g_images.find(id)) {
             g_histories.erase(id);
-            g_images[id] = nullptr;
+            g_images.drop(id);
             drop_image(im);
         }
         break;
     }
     case Op::CreateBuffer: {
-        auto& k = as<BufferCmd>(c);
+        const BufferCmd k = as<BufferCmd>(c, size);
+        if (k.at.arena >= kMaxArenas) {
+            refuse(op, "its arena");
+            break;
+        }
         auto b = std::make_shared<Buffer>();
         *b = {k.at, k.size_bytes, k.bind, k.stride};
         g_buffers[k.id] = b;
         break;
     }
     case Op::MoveBuffer: {
-        auto& k = as<BufferCmd>(c);
+        const BufferCmd k = as<BufferCmd>(c, size);
+        if (k.at.arena >= kMaxArenas) {
+            refuse(op, "its arena");
+            break;
+        }
         if (Buffer* b = g_buffers.get(k.id)) {
             b->at = k.at;
             if (k.size_bytes) b->size = k.size_bytes;
@@ -4246,13 +4338,19 @@ void run(const Command* c) {
         }
         break;
     }
-    case Op::DestroyBuffer: destroy_later(g_buffers, as<ObjectCmd>(c).id); break;
-    case Op::CreateView: create_view(as<ViewCmd>(c)); break;
+    case Op::DestroyBuffer: destroy_later(g_buffers, as<ObjectCmd>(c, size).id); break;
+    case Op::CreateView: {
+        const ViewCmd k = as<ViewCmd>(c, size);
+        create_view(k);
+        if (targets_have(x.targets, k.id)) g_rec.pipeline_dirty = true;
+        break;
+    }
     case Op::DestroyView: {
-        u32 id = as<ObjectCmd>(c).id;
+        u32 id = as<ObjectCmd>(c, size).id;
         flush_clears();
-        if (auto v = g_views[id]) {
-            g_views[id] = nullptr;
+        if (targets_have(x.targets, id)) g_rec.pipeline_dirty = true;
+        if (auto v = g_views.find(id)) {
+            g_views.drop(id);
             purge_framebuffers(v->view);
             for (auto& [d, o] : v->other) purge_framebuffers(o);
             later([v] {
@@ -4264,29 +4362,43 @@ void run(const Command* c) {
         break;
     }
     case Op::CreateShader: {
-        auto& k = as<ShaderCmd>(c);
+        auto& k = as<ShaderCmd>(c, size);
+        const u32 words = k.words, so_count = k.so_count;
+        if (!words || u64(words) * 4 + u64(so_count) * sizeof(StreamEntry) > size - sizeof k) {
+            refuse(op, "its length");
+            break;
+        }
         auto s = std::make_shared<Shader>();
         auto* code = reinterpret_cast<const u32*>(&k + 1);
-        s->code.assign(code, code + k.words);
-        auto* so = reinterpret_cast<const StreamEntry*>(code + k.words);
-        for (u32 i = 0; i < k.so_count; ++i) s->so.push_back({so[i].stream, so[i].reg, so[i].first, so[i].count, so[i].slot, so[i].offset});
+        s->code.assign(code, code + words);
+        auto* so = reinterpret_cast<const StreamEntry*>(code + words);
+        for (u32 i = 0; i < so_count; ++i) s->so.push_back({so[i].stream, so[i].reg, so[i].first, so[i].count, so[i].slot, so[i].offset});
         memcpy(s->so_stride, k.so_stride, sizeof k.so_stride);
         s->stage = dxbc::Stage(s->code[0] >> 16);
         g_shaders[k.id] = s;
         break;
     }
     case Op::DestroyShader: {  // its pipelines stay in the table: they are few, and their keys must not come back
-        u32 id = as<ObjectCmd>(c).id;
+        u32 id = as<ObjectCmd>(c, size).id;
         static std::vector<std::shared_ptr<Shader>> kept;
-        if (g_shaders.get(id)) kept.push_back(g_shaders[id]);
-        g_shaders[id] = nullptr;
+        if (g_shaders.get(id)) kept.push_back(g_shaders.find(id));
+        g_shaders.drop(id);
         break;
     }
     case Op::CreateLayout: {
-        auto& k = as<LayoutCmd>(c);
+        auto& k = as<LayoutCmd>(c, size);
+        const u32 count = k.count;
+        if (u64(count) * sizeof(LayoutElement) > size - sizeof k) {
+            refuse(op, "its length");
+            break;
+        }
         auto l = std::make_shared<InputLayout>();
         auto* e = reinterpret_cast<const LayoutElement*>(&k + 1);
-        l->elements.assign(e, e + k.count);
+        l->elements.assign(e, e + count);
+        if (std::any_of(l->elements.begin(), l->elements.end(), [](auto& e) { return e.slot >= 32; })) {  // Direct3D has 32
+            refuse(op, "a slot");
+            break;
+        }
         for (auto& x : l->elements) {
             if (l->binding(x.slot) == l->slots.size()) l->slots.push_back(x.slot);
             if (x.per_instance && !g_divisors.supports(x.step)) l->emulate_steps = true;
@@ -4295,36 +4407,65 @@ void run(const Command* c) {
         break;
     }
     case Op::DestroyLayout: break;  // the driver does not give the number out again: pipelines are kept by it
-    case Op::CreateBlend: g_blends[as<BlendCmd>(c).id] = std::make_shared<State<BlendCmd>>(State<BlendCmd>{as<BlendCmd>(c)}); break;
-    case Op::DestroyBlend: g_blends[as<ObjectCmd>(c).id] = nullptr; break;
-    case Op::CreateDepth: g_depths[as<DepthCmd>(c).id] = std::make_shared<State<DepthCmd>>(State<DepthCmd>{as<DepthCmd>(c)}); break;
-    case Op::DestroyDepth: g_depths[as<ObjectCmd>(c).id] = nullptr; break;
-    case Op::CreateRaster: g_rasters[as<RasterCmd>(c).id] = std::make_shared<State<RasterCmd>>(State<RasterCmd>{as<RasterCmd>(c)}); break;
-    case Op::DestroyRaster: g_rasters[as<ObjectCmd>(c).id] = nullptr; break;
+    // A state's number may come back as another state. Setting one says what changed against the one before
+    // (Op::Blend, Op::Raster): these say it for a number that is set now.
+    case Op::CreateBlend:
+        g_blends[as<BlendCmd>(c, size).id] = std::make_shared<State<BlendCmd>>(State<BlendCmd>{as<BlendCmd>(c, size)});
+        g_rec.pipeline_dirty = true;
+        break;
+    case Op::DestroyBlend:
+        g_blends.drop(as<ObjectCmd>(c, size).id);
+        g_rec.pipeline_dirty = true;
+        break;
+    case Op::CreateDepth: g_depths[as<DepthCmd>(c, size).id] = std::make_shared<State<DepthCmd>>(State<DepthCmd>{as<DepthCmd>(c, size)}); break;
+    case Op::DestroyDepth: g_depths.drop(as<ObjectCmd>(c, size).id); break;
+    case Op::CreateRaster:
+        g_rasters[as<RasterCmd>(c, size).id] = std::make_shared<State<RasterCmd>>(State<RasterCmd>{as<RasterCmd>(c, size)});
+        g_rec.pipeline_dirty = true;
+        g_rec.state |= kStateRaster | kStateViewport;
+        break;
+    case Op::DestroyRaster:
+        g_rasters.drop(as<ObjectCmd>(c, size).id);
+        g_rec.pipeline_dirty = true;
+        g_rec.state |= kStateRaster | kStateViewport;
+        break;
     case Op::CreateSampler: {
         auto s = std::make_shared<SamplerState>();
-        s->sampler = make_sampler(as<SamplerCmd>(c));
-        g_samplers[as<SamplerCmd>(c).id] = s;
+        s->sampler = make_sampler(as<SamplerCmd>(c, size));
+        g_samplers[as<SamplerCmd>(c, size).id] = s;
         break;
     }
     case Op::DestroySampler: {
-        u32 id = as<ObjectCmd>(c).id;
-        if (auto s = g_samplers[id]) later([s] { vkDestroySampler(g_dev, s->sampler, nullptr); });
-        g_samplers[id] = nullptr;
+        u32 id = as<ObjectCmd>(c, size).id;
+        if (auto s = g_samplers.find(id)) later([s] { vkDestroySampler(g_dev, s->sampler, nullptr); });
+        g_samplers.drop(id);
         break;
     }
 
     case Op::ImageUpload:
     case Op::ImageReadback: {
-        auto& k = as<TransferCmd>(c);
+        const TransferCmd k = as<TransferCmd>(c, size);  // ours: it is checked, then used
         Image* im = g_images.get(k.image);
         if (!im || !k.w || !k.h || !k.d) break;
-        bool up = c->op == Op::ImageUpload;
+        bool up = op == Op::ImageUpload;
+        if (!fits(k, *im)) {
+            refuse(op, "it is not in its image");
+            break;
+        }
         outside();
         if (im->format.decode) {
             if (im->format.decode == 8) transfer_padded(k, *im, up), g_dirty = true;
-            else if (up) upload_decoded(k, *im, g_arenas[k.at.arena].map + k.at.offset), g_dirty = true;
-            else log("[gpu] reading back format %u is not implemented", im->is.format);
+            else if (up) {
+                const u64 bw = (u64(k.w) + 3) / 4, bh = (u64(k.h) + 3) / 4;  // as upload_decoded reads them
+                if (const u8* data = arena_at(k.at, u64(k.d - 1) * k.slice_pitch + (bh - 1) * k.row_pitch + bw * im->format.bytes))
+                    upload_decoded(k, *im, data), g_dirty = true;
+                else refuse(op, "it is not in its arena");
+            } else log("[gpu] reading back format %u is not implemented", im->is.format);
+            break;
+        }
+        const u64 bytes = transfer_bytes(k, im->format.block, im->format.bytes);
+        if (!arena_at(k.at, bytes)) {
+            refuse(op, "it is not in its arena");
             break;
         }
         auto r = region(k, *im);
@@ -4338,7 +4479,7 @@ void run(const Command* c) {
             g_now->depths.push_back(d);
         }
         // Flush a converted D24 upload only after the CPU has finished writing it.
-        track_transfer(k.at, transfer_bytes(k, im->format.block, im->format.bytes), !up);
+        track_transfer(k.at, bytes, !up);
         if (up) {
             transition(*im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             vkCmdCopyBufferToImage(g_cmd, b, im->image, im->layout, n, rs);
@@ -4350,11 +4491,16 @@ void run(const Command* c) {
         break;
     }
     case Op::CopyBuffer: {
-        auto& k = as<CopyBufferCmd>(c);
+        const CopyBufferCmd k = as<CopyBufferCmd>(c, size);
         Buffer *to = g_buffers.get(k.to), *from = g_buffers.get(k.from);
         if (!to || !k.bytes) break;
+        const u64 from_at = from ? u64(from->at.offset) + k.from_offset : k.place.offset, to_at = u64(to->at.offset) + k.to_offset;
+        const Place src{from ? from->at.arena : k.place.arena, u32(from_at)}, dst{to->at.arena, u32(to_at)};
+        if (from_at > ~0u || to_at > ~0u || !arena_at(src, k.bytes) || !arena_at(dst, k.bytes)) {
+            refuse(op, "it is not in its arenas");
+            break;
+        }
         outside();
-        Place src = from ? Place{from->at.arena, from->at.offset + k.from_offset} : k.place, dst{to->at.arena, to->at.offset + k.to_offset};
         track_transfer(src, k.bytes, false);
         track_transfer(dst, k.bytes, true);
         VkBufferCopy r{src.offset, dst.offset, k.bytes};
@@ -4363,7 +4509,7 @@ void run(const Command* c) {
         break;
     }
     case Op::CopyImage: {
-        auto& k = as<CopyImageCmd>(c);
+        auto& k = as<CopyImageCmd>(c, size);
         Image *to = g_images.get(k.to), *from = g_images.get(k.from);
         if (!to || !from) break;
         outside();
@@ -4389,7 +4535,7 @@ void run(const Command* c) {
         break;
     }
     case Op::Resolve: {
-        auto& k = as<CopyImageCmd>(c);
+        auto& k = as<CopyImageCmd>(c, size);
         Image *to = g_images.get(k.to), *from = g_images.get(k.from);
         if (!to || !from) break;
         outside();
@@ -4401,43 +4547,63 @@ void run(const Command* c) {
         break;
     }
     case Op::GenerateMips:
-        if (View* v = g_views.get(as<ObjectCmd>(c).id)) generate_mips(*v);
+        if (View* v = g_views.get(as<ObjectCmd>(c, size).id)) generate_mips(*v);
         break;
 
     case Op::VertexBuffers: {
-        auto& k = as<VertexBuffersCmd>(c);
-        memcpy(x.vertex + k.start, &k + 1, k.count * sizeof(VertexBuffer));
+        auto& k = as<VertexBuffersCmd>(c, size);
+        const u32 start = k.start, count = k.count;
+        if (start > std::size(x.vertex) || count > std::size(x.vertex) - start || count * sizeof(VertexBuffer) > size - sizeof k) {
+            refuse(op, "its slots");
+            break;
+        }
+        memcpy(x.vertex + start, &k + 1, count * sizeof(VertexBuffer));
         g_rec.vertices = true;
         break;
     }
     case Op::IndexBuffer: {
-        auto& k = as<IndexBufferCmd>(c);
+        auto& k = as<IndexBufferCmd>(c, size);
         x.index = k.buffer, x.index_format = k.format, x.index_offset = k.offset;
         g_rec.vertices = true;
         break;
     }
-    case Op::Topology: x.topology = as<ObjectCmd>(c).id; g_rec.pipeline_dirty = true; break;
-    case Op::Layout: x.layout = as<ObjectCmd>(c).id; g_rec.pipeline_dirty = g_rec.vertices = true; break;
+    case Op::Topology: x.topology = as<ObjectCmd>(c, size).id; g_rec.pipeline_dirty = true; break;
+    case Op::Layout: x.layout = as<ObjectCmd>(c, size).id; g_rec.pipeline_dirty = g_rec.vertices = true; break;
     case Op::Shader: {
-        auto& k = as<ObjectCmd>(c);
-        x.stage[k.value].shader = k.id;
+        auto& k = as<ObjectCmd>(c, size);
+        const u32 stage = k.value;
+        if (stage >= kStages) {
+            refuse(op, "its stage");
+            break;
+        }
+        x.stage[stage].shader = k.id;
         g_rec.pipeline_dirty = true;
         break;
     }
     case Op::Constants: {
-        auto& k = as<BindCmd>(c);
+        auto& k = as<BindCmd>(c, size);
         auto* ids = reinterpret_cast<const u32*>(&k + 1);
-        for (u32 i = 0; i < k.count && k.start + i < 16; ++i) {
-            x.stage[k.stage].constants[k.start + i] = ids[i];
-            x.stage[k.stage].constants_at[k.start + i] = k.parts ? ids[k.count + i] : 0;
+        const u32 stage = k.stage, start = k.start, count = k.count, parts = k.parts;
+        if (stage >= kStages || u64(count) * (parts ? 8 : 4) > size - sizeof k) {
+            refuse(op, "its slots");
+            break;
+        }
+        for (u32 i = 0; i < count && start < 16 && i < 16 - start; ++i) {
+            x.stage[stage].constants[start + i] = ids[i];
+            x.stage[stage].constants_at[start + i] = parts ? ids[count + i] : 0;
         }
         break;
     }
     case Op::Textures: {
-        auto& k = as<BindCmd>(c);
-        auto& s = x.stage[k.stage];
-        memcpy(s.textures + k.start, &k + 1, k.count * 4);
-        for (u32 i = k.start; i < k.start + k.count; ++i) {
+        auto& k = as<BindCmd>(c, size);
+        const u32 stage = k.stage, start = k.start, count = k.count;
+        if (stage >= kStages || start > std::size(x.stage[0].textures) || count > std::size(x.stage[0].textures) - start || u64(count) * 4 > size - sizeof k) {
+            refuse(op, "its slots");
+            break;
+        }
+        auto& s = x.stage[stage];
+        memcpy(s.textures + start, &k + 1, count * 4);
+        for (u32 i = start; i < start + count; ++i) {
             View* v = g_views.get(s.textures[i]);
             const dxbc::Texels in = v ? v->in : dxbc::Texels{};
             if (in != dxbc::Texels{}) {
@@ -4450,14 +4616,26 @@ void run(const Command* c) {
         break;
     }
     case Op::Samplers: {
-        auto& k = as<BindCmd>(c);
-        memcpy(x.stage[k.stage].samplers + k.start, &k + 1, k.count * 4);
-        x.stage[k.stage].dirty = true;
+        auto& k = as<BindCmd>(c, size);
+        const u32 stage = k.stage, start = k.start, count = k.count;
+        if (stage >= kStages || start > std::size(x.stage[0].samplers) || count > std::size(x.stage[0].samplers) - start || u64(count) * 4 > size - sizeof k) {
+            refuse(op, "its slots");
+            break;
+        }
+        memcpy(x.stage[stage].samplers + start, &k + 1, count * 4);
+        x.stage[stage].dirty = true;
         break;
     }
     case Op::Targets: {
-        auto& k = as<TargetsCmd>(c);
+        const TargetsCmd k = as<TargetsCmd>(c, size);  // ours: its count is checked, then used
+        if (k.uav_count > std::size(k.uav)) {
+            refuse(op, "its count");
+            break;
+        }
         bool same = !memcmp(k.target, x.targets.target, sizeof k.target) && k.depth == x.targets.depth;
+        // The same targets again, and nothing else that is written: the pipeline and the state are as they were.
+        // (A view whose number comes back says so itself: Op::CreateView.)
+        const bool changed = !same || k.uav_count || x.targets.uav_count;
         if (!same) end_rendering();
         if (k.uav_count || x.targets.uav_count) {
             end_rendering();
@@ -4472,11 +4650,16 @@ void run(const Command* c) {
                 vkCmdUpdateBuffer(g_cmd, g_arenas[v->is.counter.arena].buffer, v->is.counter.offset, 4, &k.counts[i]);
                 g_dirty = true;
             }
-        g_rec.pipeline_dirty = g_rec.state = true;
+        // Of the state that is set while drawing, only the depth's asks whether there is a depth buffer.
+        if (changed) g_rec.pipeline_dirty = true, g_rec.state |= kStateDepth;
         break;
     }
     case Op::ComputeUavs: {
-        auto& k = as<UavsCmd>(c);
+        const UavsCmd k = as<UavsCmd>(c, size);
+        if (k.count > std::size(k.uav)) {
+            refuse(op, "its count");
+            break;
+        }
         x.compute = k;
         x.stage[5].dirty = true;
         for (u32 i = 0; i < k.count; ++i)
@@ -4488,19 +4671,32 @@ void run(const Command* c) {
             }
         break;
     }
-    case Op::Viewports: x.viewports = as<ViewportsCmd>(c); g_rec.state = true; break;
-    case Op::Scissors: x.scissors = as<ScissorsCmd>(c); g_rec.state = true; break;
+    case Op::Viewports: x.viewports = as<ViewportsCmd>(c, size); g_rec.state |= kStateViewport; break;
+    case Op::Scissors: x.scissors = as<ScissorsCmd>(c, size); g_rec.state |= kStateViewport; break;
     case Op::Blend: {
-        auto& k = as<BlendStateCmd>(c);
+        const BlendStateCmd k = as<BlendStateCmd>(c, size);
+        // The pipeline has the state and the sample mask; the factor is set while drawing.
+        if (g_old || k.id != x.blend || k.mask != x.blend_mask) g_rec.pipeline_dirty = true;
         x.blend = k.id, x.blend_mask = k.mask;
         memcpy(x.factor, k.factor, sizeof k.factor);
-        g_rec.pipeline_dirty = g_rec.state = true;
+        g_rec.state |= kStateBlend;
         break;
     }
-    case Op::DepthState: x.depth = as<ObjectCmd>(c).id, x.stencil_ref = as<ObjectCmd>(c).value; g_rec.state = true; break;
-    case Op::Raster: x.raster = as<ObjectCmd>(c).id; g_rec.pipeline_dirty = g_rec.state = true; break;
+    case Op::DepthState: x.depth = as<ObjectCmd>(c, size).id, x.stencil_ref = as<ObjectCmd>(c, size).value; g_rec.state |= kStateDepth; break;
+    case Op::Raster: {
+        const u32 id = as<ObjectCmd>(c, size).id;
+        const RasterBaked was = baked_of(g_rasters.get(x.raster)), is = baked_of(g_rasters.get(id));
+        x.raster = id;
+        if (g_old || was.fill != is.fill || was.clip != is.clip || was.bias != is.bias || was.forced != is.forced) g_rec.pipeline_dirty = true;
+        g_rec.state |= was.scissor != is.scissor ? kStateRaster | kStateViewport : kStateRaster;
+        break;
+    }
     case Op::StreamTargets: {
-        auto& k = as<StreamTargetsCmd>(c);
+        const StreamTargetsCmd k = as<StreamTargetsCmd>(c, size);
+        if (std::any_of(k.counter, k.counter + 4, [](Place p) { return p.arena >= kMaxArenas; })) {
+            refuse(op, "an arena");
+            break;
+        }
         x.streams = k;
         for (u32 i = 0; i < 4; ++i)
             if (k.buffer[i] && k.offset[i] != ~0u) {
@@ -4514,10 +4710,10 @@ void run(const Command* c) {
 
     case Op::ClearTarget:
     case Op::ClearDepth: {
-        auto& k = as<ClearCmd>(c);
-        auto v = g_views[k.view];
+        auto& k = as<ClearCmd>(c, size);
+        auto v = g_views.find(k.view);
         if (!v || !v->view) break;
-        bool deep = c->op == Op::ClearDepth;
+        bool deep = op == Op::ClearDepth;
         if (g_rec.rendering) {  // a target of the rendering that is on can be cleared there
             VkClearAttachment a{};
             bool here = deep && x.targets.depth == k.view;
@@ -4537,10 +4733,15 @@ void run(const Command* c) {
         g_clears.push_back({v, k});
         break;
     }
-    case Op::ClearUav: clear_uav(as<ClearCmd>(c)); break;
+    case Op::ClearUav: clear_uav(as<ClearCmd>(c, size)); break;
     case Op::ClearRects: {
-        auto& k = as<ClearRectsCmd>(c);
-        auto v = g_views[k.all.view];
+        auto& k = as<ClearRectsCmd>(c, size);
+        const u32 count = k.count;
+        if (u64(count) * sizeof(int32_t[4]) > size - sizeof k) {
+            refuse(op, "its length");
+            break;
+        }
+        auto v = g_views.find(k.all.view);
         if (!v || !v->view) break;
         VkClearAttachment a{VK_IMAGE_ASPECT_COLOR_BIT, 0, clear_value(k.all, *v)};
         const bool deep = v->is.kind == ViewKind::Depth;
@@ -4557,7 +4758,7 @@ void run(const Command* c) {
             else render_to(&v, 1, nullptr, {});
         }
         auto* r = reinterpret_cast<const int32_t(*)[4]>(&k + 1);
-        for (u32 i = 0; i < k.count; ++i) {
+        for (u32 i = 0; i < count; ++i) {
             int32_t l = std::max(0, r[i][0]), t = std::max(0, r[i][1]), w = std::min(int32_t(v->width), r[i][2]) - l, h = std::min(int32_t(v->height), r[i][3]) - t;
             if (w <= 0 || h <= 0) continue;
             VkClearRect one{{{l, t}, {u32(w), u32(h)}}, 0, std::max(1u, v->is.count)};
@@ -4568,27 +4769,33 @@ void run(const Command* c) {
     }
 
     case Op::Draw: {
-        auto& k = as<DrawCmd>(c);
+        auto& k = as<DrawCmd>(c, size);
         draw_vertices(k, false);
         break;
     }
     case Op::DrawIndexed: {
-        auto& k = as<DrawCmd>(c);
+        auto& k = as<DrawCmd>(c, size);
         if (x.index) draw_vertices(k, true);
         break;
     }
     case Op::DrawIndirect: {
-        auto& k = as<IndirectCmd>(c);
+        const IndirectCmd k = as<IndirectCmd>(c, size);
         Buffer* b = use_buffer(k.buffer);
         if (g_dirty) end_rendering();
         if (!b) break;
         VkBuffer q = g_arenas[b->at.arena].buffer;
         if (makes_geometry()) {
+            const u64 from = u64(b->at.offset) + k.offset;
+            const u32 bytes = k.indexed ? 20 : 16;
+            const Place at{b->at.arena, u32(from)};
+            if (from > ~0u || !arena_at(at, bytes)) {
+                refuse(op, "it is not in its arena");
+                break;
+            }
             flush_and_wait();
-            Place at{b->at.arena, u32(b->at.offset + k.offset)};
             u32 v[5] = {};
-            sync_range(at, k.indexed ? 20 : 16, false);
-            memcpy(v, g_arenas[at.arena].map + at.offset, k.indexed ? 20 : 16);
+            sync_range(at, bytes, false);
+            memcpy(v, arena_at(at, bytes), bytes);
             DrawCmd d{};
             d.count = v[0], d.instances = v[1], d.start = v[2];
             if (k.indexed) d.base = int32_t(v[3]), d.first_instance = v[4];
@@ -4603,14 +4810,18 @@ void run(const Command* c) {
         break;
     }
     case Op::DrawAuto: {
-        auto& k = as<CopyCountCmd>(c);  // the counter, the vertices' stride, and where they start
+        const CopyCountCmd k = as<CopyCountCmd>(c, size);  // the counter, the vertices' stride, and where they start
+        if (k.counter.arena && !arena_at(k.counter, 4)) {
+            refuse(op, "its counter");
+            break;
+        }
         end_rendering();
         if (!p_draw_xfb || makes_geometry()) {  // Mali: the processor reads how much was written, once it is
             if (!k.counter.arena) break;
             flush_and_wait();
             sync_range(k.counter, 4, false);
             u32 end;
-            memcpy(&end, g_arenas[k.counter.arena].map + k.counter.offset, 4);
+            memcpy(&end, arena_at(k.counter, 4), 4);
             const u32 count = end > k.to ? (end - k.to) / std::max(1u, k.offset) : 0;
             DrawCmd d{};
             d.count = count, d.instances = 1;
@@ -4622,20 +4833,24 @@ void run(const Command* c) {
         break;
     }
     case Op::Dispatch: {
-        auto& k = as<DispatchCmd>(c);
+        auto& k = as<DispatchCmd>(c, size);
         if (before_dispatch()) vkCmdDispatch(g_cmd, k.x, k.y, k.z), g_dirty = true;
         break;
     }
     case Op::DispatchIndirect: {
-        auto& k = as<IndirectCmd>(c);
+        auto& k = as<IndirectCmd>(c, size);
         Buffer* b = use_buffer(k.buffer);
         if (b && before_dispatch()) vkCmdDispatchIndirect(g_cmd, g_arenas[b->at.arena].buffer, b->at.offset + k.offset), g_dirty = true;
         break;
     }
     case Op::CopyCount: {
-        auto& k = as<CopyCountCmd>(c);
+        const CopyCountCmd k = as<CopyCountCmd>(c, size);
         Buffer* b = g_buffers.get(k.to);
         if (!b || !k.counter.arena) break;
+        if (const u64 to = u64(b->at.offset) + k.offset; to > ~0u || !arena_at({b->at.arena, u32(to)}, 4) || !arena_at(k.counter, 4)) {
+            refuse(op, "it is not in its arenas");
+            break;
+        }
         outside();
         track(k.counter, 4);
         track({b->at.arena, b->at.offset + k.offset}, 4, true);
@@ -4646,7 +4861,7 @@ void run(const Command* c) {
     }
 
     case Op::BeginQuery: {
-        auto& k = as<QueryCmd>(c);
+        auto& k = as<QueryCmd>(c, size);
         flush_clears();
         end_rendering();
         split_queries();
@@ -4656,7 +4871,7 @@ void run(const Command* c) {
         break;
     }
     case Op::EndQuery: {
-        auto& k = as<QueryCmd>(c);
+        auto& k = as<QueryCmd>(c, size);
         Finished f{QueryType(k.type), k.result, {}, {}};
         if (f.type == QueryType::Timestamp) {
             if (!g_host_reset) end_rendering();
@@ -4675,7 +4890,7 @@ void run(const Command* c) {
         break;
     }
     case Op::DestroyQuery:  // it may have begun and never ended, and would take a slot of every submission from then on
-        std::erase_if(g_queries, [&](auto& q) { return q.id == as<ObjectCmd>(c).id; });
+        std::erase_if(g_queries, [&](auto& q) { return q.id == as<ObjectCmd>(c, size).id; });
         break;
     case Op::Predicate: case Op::CreateQuery: break;
     }
@@ -4683,6 +4898,7 @@ void run(const Command* c) {
 
 [[noreturn]] void ring_loop() {
     u32 tail = g_header->tail;
+    if (tail & 7) die("a broken ring", int(tail));
     auto asked = [] { return __atomic_load_n(&g_header->direct_want, __ATOMIC_ACQUIRE) != g_header->direct_have; };
     for (;;) {
         u32 head = __atomic_load_n(&g_header->head, __ATOMIC_ACQUIRE);
@@ -4711,12 +4927,15 @@ void run(const Command* c) {
         if (asked()) direct_read();
 #endif
         while (tail != head) {
-            auto* c = reinterpret_cast<const Command*>(g_ring + (tail & (kRingSize - 1)));
-            if (c->size < sizeof(Command) || c->size > kRingSize || (c->size & 7)) die("a broken command", int(c->op));
-            if (g_verbose) log("[gpu] command %u, %u bytes", u32(c->op), c->size);
-            const auto op = c->op;
-            run(c);
-            tail += c->size;
+            // The program can write the ring at any time: what a command says it is and how long is read once.
+            const u32 at = tail & (kRingSize - 1);
+            auto* c = reinterpret_cast<const Command*>(g_ring + at);
+            const Op op = c->op;
+            const u32 size = c->size;
+            if (size < sizeof(Command) || (size & 7) || size > head - tail || size > kRingSize - at) die("a broken command", int(op));
+            if (g_verbose) log("[gpu] command %u, %u bytes", u32(op), size);
+            run(c, op, size);
+            tail += size;
             __atomic_store_n(&g_header->tail, tail, __ATOMIC_RELEASE);
             if (op == Op::Flush && asked()) break;  // between two submissions, however many wait
         }
@@ -4788,7 +5007,7 @@ bool draws_right() {
         c.op = op, c.size = (u32(sizeof c) + bytes + 7) & ~7u;
         memcpy(room, &c, sizeof c);
         if (more) memcpy(room + sizeof c, more, bytes);
-        run(reinterpret_cast<const Command*>(room));
+        run(reinterpret_cast<const Command*>(room), c.op, c.size);
     };
     auto object = [&](Op op, u32 id, u32 value = 0) {
         ObjectCmd c{};
