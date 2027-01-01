@@ -2,6 +2,7 @@
 // area. The move loop still needs the mouse release; the app does not own it.
 #include <windows.h>
 #include <cstdio>
+#include <initializer_list>
 
 static bool drag, entered, left, escaped, pointer_up, pointer_down;
 static bool info_ok;
@@ -38,7 +39,7 @@ static void pump() {
     }
 }
 
-static bool click(HWND w) {
+static bool click(HWND w, bool filtered = false) {
     POINT at{40, 40};
     if (!ClientToScreen(w, &at) || !SetCursorPos(at.x, at.y)) return false;
     pump();
@@ -49,7 +50,22 @@ static bool click(HWND w) {
     buttons[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
     if (SendInput(2, buttons, sizeof(INPUT)) != 2) return false;
     DWORD start = GetTickCount();
-    do { pump(); Sleep(1); } while (!(drag ? left : pointer_up) && GetTickCount() - start < 1500);
+    if (filtered) {
+        MSG peek{}, take{};
+        for (UINT id : {UINT(WM_POINTERDOWN), UINT(WM_POINTERUP)}) {
+            while (!PeekMessageW(&peek, w, id, id, PM_NOREMOVE)) {
+                if (GetTickCount() - start >= 1500) return false;
+                Sleep(1);
+            }
+            // The original mouse ID must not leak into a separately filtered peek.
+            if (PeekMessageW(&take, w, WM_LBUTTONDOWN, WM_LBUTTONUP, PM_NOREMOVE)) return false;
+            if (!PeekMessageW(&take, w, id, id, PM_REMOVE) || take.message != peek.message ||
+                take.wParam != peek.wParam || take.lParam != peek.lParam || take.hwnd != w) return false;
+            DispatchMessageW(&take);
+        }
+    } else {
+        do { pump(); Sleep(1); } while (!(drag ? left : pointer_up) && GetTickCount() - start < 1500);
+    }
     return true;
 }
 
@@ -69,6 +85,8 @@ int main() {
                                                          "NtUserEnableMouseInPointerForThread"));
     if (!enable || !enable()) return 3;
     bool app = click(w) && pointer_down && pointer_up && info_ok;
+    pointer_down = pointer_up = info_ok = false;
+    bool filtered = click(w, true) && pointer_down && pointer_up && info_ok;
     drag = true;
     pointer_down = pointer_up = info_ok = false;
     if (!SetTimer(w, 1, 1200, nullptr)) return 4;
@@ -77,8 +95,9 @@ int main() {
     GUITHREADINFO state{sizeof(state)};
     bool released = GetGUIThreadInfo(GetCurrentThreadId(), &state) && !state.hwndCapture && !state.hwndMoveSize;
     printf("application pointer click: %d\n", app);
+    printf("filtered pointer click: %d\n", filtered);
     printf("move loop consumed release: %d\n", tracked);
     printf("capture and move cleared: %d\n", released);
     DestroyWindow(w);
-    return app && tracked && released ? 0 : 5;
+    return app && filtered && tracked && released ? 0 : 5;
 }
