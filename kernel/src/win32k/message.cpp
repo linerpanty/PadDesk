@@ -1460,6 +1460,9 @@ void set_focus(Call& c, Window* w) {
 }
 
 void deactivate(Call& c, Queue& q, u64 by) {
+    // A thread that was busy may have come back to the front before it hears of this. Its window has been told of that already, and would
+    // take this for the newer state.
+    if (foreground_thread() == q.tid) return;
     u64 old = q.active;
     if (Window* o = window(old)) {
         send_message(c, o, 0x86 /*WM_NCACTIVATE*/, 0, by);
