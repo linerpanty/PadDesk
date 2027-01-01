@@ -87,7 +87,9 @@ u32 channel(u32 v, u32 mask) {
     int low = __builtin_ctz(mask), bits = 32 - __builtin_clz(mask) - low;
     v = (v & mask) >> low;
     if (bits >= 8) return v >> (bits - 8) & 0xFF;
-    return v * 255 / ((1u << bits) - 1);
+    u32 out = v << (8 - bits);  // the bits from the top again in the place of those that there are not, as Windows reads them
+    for (int n = bits; n < 8; n *= 2) out |= out >> n;
+    return out;
 }
 u32 to_channel(u32 v, u32 mask) {
     if (!mask) return 0;

@@ -858,7 +858,8 @@ NTSYS(NtSetInformationFile) {
             if ((fl & 0x11) == 1 && !f->directory && !f->link && !f->host_path.empty() && stat(f->host_path.c_str(), &sb) == 0 &&
                 (attributes_of(sb, f->host_path) & FILE_ATTRIBUTE_READONLY))
                 return st::CANNOT_DELETE;
-            if ((fl & 1) && !f->directory && f->fd >= 0 && file_has_section(f->fd)) return st::CANNOT_DELETE;
+            // With POSIX' meaning (2), as DeleteFile asks for it, only a file that runs is kept; one that is mapped goes, and the maps stay.
+            if ((fl & 1) && !f->directory && f->fd >= 0 && (fl & 2 ? file_has_image(f->fd) : file_has_section(f->fd))) return st::CANNOT_DELETE;
             if ((fl & 1) && f->directory && !f->link && !std::filesystem::is_empty(f->host_path, ec) && !ec) return st::DIRECTORY_NOT_EMPTY;
             f->delete_on_close = (fl & 1) != 0;
             break;
@@ -937,7 +938,7 @@ NTSYS(NtSetInformationFile) {
             const bool itself = !link && (rp.exists || rp.link) && is_asked(f->host_path) && same_entry(rp.host, f->host_path);
             std::string named = is_asked(rp.host) ? rp.host.substr(0, rp.host.rfind('/') + 1) + narrow(asked) : rp.host;
             if ((rp.exists || rp.link) && !replace && !itself) return st::OBJECT_NAME_COLLISION;
-            if (rp.exists && !rp.link && !itself && rp.host != f->host_path && !file_can_be_replaced(rp.host)) return st::ACCESS_DENIED;
+            if (rp.exists && !rp.link && !itself && rp.host != f->host_path && !file_can_be_replaced(rp.host, ex && flags & 2)) return st::ACCESS_DENIED;
             if (link) {
                 s = rp.exists && rp.host == f->host_path ? st::SUCCESS : another_name(f->host_path, rp.host);
                 if (!nt_success(s)) return s;
@@ -1267,7 +1268,7 @@ static NTSTATUS query_directory(Call& c, u64 h, u64 iosb, u64 buf, u32 len, u32 
         if (single) break;
     }
     if (!count) {
-        NTSTATUS e = first ? st::NO_SUCH_FILE : st::NO_MORE_FILES;
+        NTSTATUS e = first && !f->pipe_dir ? st::NO_SUCH_FILE : st::NO_MORE_FILES;  // the pipes' never says the first
         put_iosb(iosb, e, 0);
         return e;
     }

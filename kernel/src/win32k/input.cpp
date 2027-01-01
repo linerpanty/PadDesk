@@ -335,6 +335,7 @@ NTSYS(NtUserGetKeyNameText) {
 NTSYS(NtUserVkKeyScanEx) {
     u32 layout = klid_from_hkl(c.arg(1));
     if (!layout) layout = thread_layout(w32(c).tid);
+    if (static_cast<char16_t>(c.arg32(0)) == 3) return 3;  // VK_CANCEL types it by itself
     const u32 k = key_for(layout, static_cast<char16_t>(c.arg32(0)));
     if (k != ~0u) return k;
     return static_cast<u64>(-1);
