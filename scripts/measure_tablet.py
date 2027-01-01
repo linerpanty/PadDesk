@@ -18,7 +18,8 @@ import re
 import subprocess
 import time
 
-APP = "dev.linerpanty.paddesk"
+# PADDESK_APP=dev.linerpanty.paddesk.dev measures the development build, which installs beside the release.
+APP = os.environ.get("PADDESK_APP", "dev.linerpanty.paddesk")
 
 
 def shell(cmd):
