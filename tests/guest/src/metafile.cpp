@@ -21,6 +21,8 @@ static void about(const char *name, HENHMETAFILE m) {
            h.rclBounds.top, h.rclBounds.right, h.rclBounds.bottom, yes(h.nBytes == GetEnhMetaFileBits(m, 0, nullptr)));
 }
 
+static int CALLBACK one(HDC on, HANDLETABLE *table, const ENHMETARECORD *r, int n, LPARAM) { return PlayEnhMetaFileRecord(on, table, r, n); }
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // With nothing named: in memory, like the screen.
@@ -72,7 +74,7 @@ int main() {
     SelectObject(to, shows);
     PatBlt(to, 0, 0, 100, 100, WHITENESS);
     RECT where = {10, 20, 50, 40};
-    EnumEnhMetaFile(to, m, [](HDC on, HANDLETABLE *table, const ENHMETARECORD *r, int n, LPARAM) -> int { return PlayEnhMetaFileRecord(on, table, r, n); }, nullptr, &where);
+    EnumEnhMetaFile(to, m, one, nullptr, &where);
     printf("drawn again: in it %06lx, before it %06lx, after it %06lx\n", GetPixel(to, 30, 30), GetPixel(to, 5, 30), GetPixel(to, 30, 45));
 
     // All of it, where its bounds are. The one is counted in hundredths of a millimetre and the other in pixels: a pixel may be between them.
