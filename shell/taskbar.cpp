@@ -720,7 +720,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             place();
             fit_popups();
             changed();
-            wallpaper::fit(lp);
+            wallpaper::fit();
             return 0;
         }
         case WM_SETTINGCHANGE:

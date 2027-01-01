@@ -222,6 +222,7 @@ if command -v zig >/dev/null; then
     guest monitorof -luser32
     guest popupplace -luser32
     guest fullmode -luser32
+    guest wallpaper -luser32 -lgdi32
     guest sixteen -ld3d11 -ldxgi -luser32 -lgdi32
     guest dying
     guest unmasked
@@ -352,6 +353,7 @@ for n in "${names[@]}"; do
         [ "$n" = direction ] && env+=" POCKETNT_KEYBOARD=00000409,0000040D,0002040D POCKETNT_INPUT=rootfs/t/input.txt"
         [ "$n" = turned ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/turn.in" && adb shell ": > $PNT_DIR/rootfs/t/turn.in" </dev/null
         [ "$n" = networks ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/net.in" && adb shell ": > $PNT_DIR/rootfs/t/net.in" </dev/null
+        [ "$n" = wallpaper ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/wallpaper.in" && adb shell ": > $PNT_DIR/rootfs/t/wallpaper.in" </dev/null
         [ "$n" = barscale ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/bar.in" && adb shell ": > $PNT_DIR/rootfs/t/bar.in" </dev/null
         [ "$n" = gamepad ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/pad.in" && adb shell ": > $PNT_DIR/rootfs/t/pad.in" </dev/null
         [ "$n" = keypoll ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/keypoll.in" && adb shell ": > $PNT_DIR/rootfs/t/keypoll.in" </dev/null
