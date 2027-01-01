@@ -285,6 +285,22 @@ NTSYS(NtGdiOffsetClipRgn) {
     return kind(d->clips);
 }
 
+// NtGdiSetMetaRgn(hdc): the clip region becomes a limit of its own, which the next one is within, until RestoreDC. Whoever plays a
+// metafile starts with it, so that what is played cannot draw outside.
+NTSYS(NtGdiSetMetaRgn) {
+    auto d = dc_get(c.arg(0));
+    if (!d) return 0;
+    if (d->has_region) {
+        d->within = d->has_within ? intersect_all(d->within, d->region) : d->region;
+        d->has_within = true;
+        d->region.clear();
+        d->has_region = false;
+        d->layout = ~0ull;
+        d = dc_get(c.arg(0));
+    }
+    return kind(d->clips);
+}
+
 // NtGdiGetAppClipBox(hdc, RECT*): in the program's coordinates
 NTSYS(NtGdiGetAppClipBox) {
     auto d = dc_get(c.arg(0));

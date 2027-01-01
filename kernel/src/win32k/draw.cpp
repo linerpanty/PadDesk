@@ -87,6 +87,7 @@ void fill(Dc& d, const Rect& r0, u32 pixel, u32 rop) {
         Rect r = intersect(r0, k);
         if (r.empty()) continue;
         done = unite(done, r);
+        if (b.flat) continue;
         // The desktop's window is painted black, and nobody sees that: where nothing was drawn before, it is so already and takes no memory.
         if (!pixel && code == 0xF0 && b.external && r.width() == b.width && shm_untouched(b.row(r.top), u64(r.height()) * b.width * 4)) continue;
         for (i32 y = r.top; y < r.bottom; ++y) {
@@ -118,6 +119,7 @@ void fill_brush(Dc& d, const Rect& r0, u64 hbrush, u32 rop) {
             Rect r = intersect(r0, k);
             if (r.empty()) continue;
             done = unite(done, r);
+            if (d.surface->flat) continue;
             for (i32 y = r.top; y < r.bottom; ++y) {
                 u32* row = d.surface->row(y);
                 i32 py = ((y - by) % ph + ph) % ph;
@@ -197,7 +199,10 @@ void draw_line(Dc& d, i32 x0, i32 y0, i32 x1, i32 y1, u32 pixel) {
         rest += 2 * across;
         if (rest >= 2 * along) rest -= 2 * along, ++n;
     }
-    touched(d, unite(done, Rect{x, y, x + 1, y + 1}));
+    done = unite(done, Rect{x, y, x + 1, y + 1});
+    // The end point counts for the bounds, as a metafile tells them, though it is not drawn. It is next to the last one that is.
+    if (to == along - 1) done = unite(done, intersect(in, Rect{x1, y1, x1 + 1, y1 + 1}));
+    touched(d, done);
 }
 
 void world_scale(const Dc& d, float& x, float& y) {
@@ -500,6 +505,7 @@ void blit(Dc& dst, i32 x, i32 y, i32 cx, i32 cy, Dc* src, i32 xs, i32 ys, i32 cx
         Rect r = intersect(to, k);
         if (r.empty()) continue;
         done = unite(done, r);
+        if (db.flat) continue;
         for (i32 py = r.top; py < r.bottom; ++py) {
             u32* row = db.row(py);
             const u32* from = nullptr;

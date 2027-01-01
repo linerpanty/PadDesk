@@ -64,7 +64,7 @@ u64 gdi_insert(std::shared_ptr<GdiObject> obj, bool stock) {
     }
     u64 c = cell(t, i);
     u8 reuse = static_cast<u8>(*gp<u8>(c + 0xd) + 1);
-    u16 upper = static_cast<u16>((reuse << 8) | obj->type | (stock ? 0x80 : 0));
+    u16 upper = static_cast<u16>((reuse << 8) | (obj->kind ? obj->kind : obj->type) | (stock ? 0x80 : 0));
     *gp<u64>(c + 0x00) = 0;
     *gp<u32>(c + 0x08) = static_cast<u32>(process().pid) & ~3u;
     *gp<u16>(c + 0x0c) = upper;
