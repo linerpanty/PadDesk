@@ -255,11 +255,12 @@ std::string address_text(const sockaddr_storage& a) {
 void finish(Request& r, NTSTATUS s, u64 info) {  // net_mutex may be held, wait_mutex not
     auto f = r.file.lock();
     std::lock_guard lk(wait_mutex());
+    const u64 own = r.apc ? r.iosb.own() : 0;
     r.iosb.put(s, info);
     if (r.event) r.event->set(true);
     if (f) f->io_done = true;
     if (r.apc) {
-        if (auto th = r.thread.lock()) th->apcs.push_back(Apc{r.apc, r.apc_ctx, r.iosb.at, 0});
+        if (auto th = r.thread.lock()) th->apcs.push_back(Apc{r.apc, r.apc_ctx, own, 0});
     } else if (r.port && r.apc_ctx) {
         iocp_post(r.port.get(), r.port_key, r.apc_ctx, s, info);
     }
