@@ -191,6 +191,7 @@ void thread_attach(Call& c);
 
 // Calls user32 (PEB->KernelCallbackTable) from a system call.
 enum Callback : u32 {
+    CB_fnCOPYGLOBALDATA = 1,
     CB_fnDWORD = 2,
     CB_fnHkINDWORD = 40,
     CB_ClientGetMessageMPH = 73,

@@ -314,6 +314,20 @@ u64 call_client_proc(Call& c, Window* w, u64 proc, bool ansi, u32 msg, u64 wp, u
     return r;
 }
 
+// WM_COPYGLOBALDATA: when a program posts WM_DROPFILES to a window of another one, user32 sends this first, and posts what comes back: memory
+// of the receiver with the same content, which DragFinish there frees. user32 makes it; the window itself does not see the message.
+static u64 copy_global(Call& c, u64 size, u64 data) {
+    const struct {
+        u32 size, captured;
+        u64 count, pad[3];
+        u64 bytes, data;
+    } in{sizeof in, 0, 0, {}, size, data};
+    std::vector<u8> out;
+    u64 handle = 0;
+    if (nt_success(user_callback(c, CB_fnCOPYGLOBALDATA, &in, sizeof in, &out)) && out.size() >= 8) std::memcpy(&handle, out.data(), 8);
+    return handle;
+}
+
 bool receive_sent(Call& c, Queue& q) {
     bool any = false;
     q.looked = now_ms();
@@ -333,7 +347,7 @@ bool receive_sent(Call& c, Queue& q) {
         case Sent::Callback:
             if (w) {
                 any = true;
-                u64 r = call_proc(c, w, s->msg, s->wp, s->lp);
+                u64 r = s->msg == 0x49 && in_session(s->lp) ? copy_global(c, s->wp, s->lp) : call_proc(c, w, s->msg, s->wp, s->lp);
                 s = q.handling[depth];  // ReplyMessage puts another one here
                 s->result = r;
             }
@@ -406,6 +420,10 @@ struct Marshal {
         case 0x143: case 0x14A: case 0x14C: case 0x14D: case 0x158:  // CB_ADDSTRING ...
         case 0x180: case 0x181: case 0x18C: case 0x18F: case 0x1A2:  // LB_ADDSTRING ...
             text();
+            break;
+        case 0x49:                                    // WM_COPYGLOBALDATA
+            shm = heap_alloc(wp = std::min<u64>(wp, 16 << 20));
+            std::memcpy(gp<void>(shm), gp<void>(lp), wp);
             break;
         case 0x0D:                                    // WM_GETTEXT
             back = static_cast<u32>(std::min<u64>(wp, 0x10000) * 2);
@@ -548,6 +566,7 @@ static void watch_notify(Window* w, u32 msg, u64 lp) {
 u64 send_message(Call& c, Window* w, u32 msg, u64 wp, u64 lp, u32 timeout_ms, bool* ok, bool unless_hung) {
     if (ok) *ok = false;
     if (!w || w->dead) return 0;
+    if (msg == 0x49 && wp > 16 << 20) return 0;  // more than shared memory should have to take
     if (msg == 0x4A /*WM_COPYDATA*/ && on_desktop()) watch_tray(w, msg, lp), watch_notify(w, msg, lp);
     u32 me = self(c);
     if (w->tid == me || w->tid == 0) {
