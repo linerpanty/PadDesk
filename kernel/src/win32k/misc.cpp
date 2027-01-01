@@ -762,7 +762,8 @@ NTSYS(NtUserGetControlColor) {
 // NtUserGetComboBoxInfo(hwnd, COMBOBOXINFO*): the combo box answers for itself
 NTSYS(NtUserGetComboBoxInfo) {
     Window* w = window(c.arg(0));
-    return w && c.arg(1) ? send_message(c, w, 0x164 /*CB_GETCOMBOBOXINFO*/, 0, c.arg(1)) : 0;
+    if (!w) return set_last_error(c, 1400), 0;  // ERROR_INVALID_WINDOW_HANDLE
+    return c.arg(1) ? send_message(c, w, 0x164 /*CB_GETCOMBOBOXINFO*/, 0, c.arg(1)) : 0;
 }
 NTSYS(NtUserGetListBoxInfo) {
     Window* w = window(c.arg(0));
