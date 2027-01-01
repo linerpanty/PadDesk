@@ -98,6 +98,7 @@ if command -v zig >/dev/null; then
     guest resting -luser32
     guest hover -luser32
     guest setcursor -luser32
+    guest framepointers -luser32
     guest captionbuttons -luser32
     guest guards
     guest layered -lgdi32 -luser32
@@ -229,7 +230,6 @@ if command -v zig >/dev/null; then
     guest pieces
     guest unanswered -lrpcrt4
     guest pointers -luser32
-    guest framecursor -luser32
     guest countergone -lpdh
     guest dispatchidle -luser32
     guest printwindow -ld3d11 -ldxgi -lgdi32 -luser32

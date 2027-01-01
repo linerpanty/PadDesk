@@ -89,6 +89,13 @@ u64 hit_test(Window* w, i32 x, i32 y) {
     return 18;  // HTBORDER
 }
 
+// Whether WM_SETCURSOR shows at an edge that it can be dragged. Windows goes by the Size command of the window menu: without that menu
+// nothing says no. A maximized window without a button for that keeps its edges.
+static bool edges_can_move(u32 s) {
+    if (!(s & WS_SYSMENU)) return true;
+    return (s & WS_THICKFRAME) && !(s & WS_MINIMIZE) && !((s & WS_MAXIMIZE) && (s & WS_MAXIMIZEBOX));
+}
+
 // The mouse went down on a caption button: a command if it comes up there too.
 void track_button(Call& c, Window* w, u32 hit) {
     u64 h = w->hwnd;
@@ -236,21 +243,17 @@ u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi) {
         if (w->child() && w->parent() != desktop() && forward(c, w, msg, wp, lp)) return 1;
         if (w->dead) return 1;
         Window* k = window(wp);
-        u32 hit = static_cast<u32>(lp & 0xFFFF);
-        // The frame shows which way it can be pulled, and the rest outside the client area has the arrow.
-        static const u16 kPull[] = {32644, 32644, 32645, 32642, 32643, 32645, 32643, 32642};  // HTLEFT to HTBOTTOMRIGHT
-        if (hit >= 10 && hit <= 17) {
-            input_state().cursor = system_cursor(kPull[hit - 10]);
-            return 1;
+        if (!k) return 0;
+        const u32 hit = lp & 0xFFFF, mouse = (lp >> 16) & 0xFFFF;
+        if (mouse && hit == 1) {
+            if (k->cls->cursor) input_state().cursor = k->cls->cursor;
+            return 0;
         }
-        if (hit == 1) {
-            if (k && k->cls->cursor) input_state().cursor = k->cls->cursor;
-        } else if (hit == 4 /*HTGROWBOX*/) {
-            input_state().cursor = system_cursor(32642);
-        } else if (hit >= 2 && hit < 0xFFFE) {
-            input_state().cursor = system_cursor(32512);
-        }
-        return 0;
+        // HTLEFT to HTBOTTOMRIGHT: the arrows that say that the edge can be dragged
+        static const u32 kEdges[] = {32644, 32644, 32645, 32642, 32643, 32645, 32643, 32642};
+        const bool edge = mouse && hit >= 10 && hit <= 17 && edges_can_move(k->style());
+        input_state().cursor = system_cursor(edge ? kEdges[hit - 10] : 32512);
+        return edge;
     }
     case 0x7b:  // WM_CONTEXTMENU
         if (w->child()) return forward(c, w, msg, wp, lp);
