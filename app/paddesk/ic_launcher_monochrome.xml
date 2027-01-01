@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Leave a transparent channel between the letters when the launcher applies one tint. -->
+    <path android:name="desk" android:fillColor="#FFFFFF"
+        android:pathData="M62.2,40 H63.5 C73.9,40 81.8,47.9 81.8,58.1 C81.8,68.3 73.9,76.3 63.5,76.3 H48.4 C46,76.3 44,74.3 44,71.9 V63.8 H46.3 Q50.5,63.8 54,62.2 V67.1 H62.6 C67.6,67.1 71.2,63.4 71.2,58.1 C71.2,53 67.6,49.1 62.6,49.1 H63.7 Q64,44.2 62.2,40 Z"/>
+    <path android:name="pad" android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M32,33.4 H46.3 C54.6,33.4 60.5,39.1 60.5,46.9 C60.5,54.5 54.6,60.5 46.3,60.5 H37.4 V68.9 C37.4,71.5 35.3,73.5 32.7,73.5 H32 C29.4,73.5 27.4,71.5 27.4,68.9 V38 C27.4,35.5 29.4,33.4 32,33.4 Z M37.4,42.3 V51.5 H45.4 C48.4,51.5 50.6,49.6 50.6,46.9 C50.6,44.3 48.4,42.3 45.4,42.3 Z"/>
+</vector>

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="soft_title">PC キーボード</string>
+    <string name="soft_win">Win を 1 回タップすると、押したままの状態になります。もう一度 Win をタップするとスタート メニューが開き、文字キーをタップするとショートカットを実行できます。\n\nWin を長押しすると、ショートカットの一覧が開きます。使いたいキーの方向に少し指を滑らせて離すと選択でき、遠くまでドラッグするとキャンセルできます。\n\nSym を長押しするとテンキーが開きます。日本語などを入力するには、▼ をタップして Android のキーボードに切り替えてください。</string>
+    <string name="soft_credit">このキーボードは Oh My Term から移植したものです。</string>
+
+    <string name="sleep_label">スリープ</string>
+    <string name="sleep_title">バックグラウンドでの自動スリープ</string>
+    <string name="sleep_now">今すぐスリープ</string>
+    <string name="sleep_never">自動スリープしない</string>
+    <string name="sleep_seconds">%d 秒後</string>
+    <string name="sleep_minute">1 分後</string>
+    <string name="sleep_minutes">%d 分後</string>
+    <string name="sleep_about">スリープ中は Windows の状態をメモリに保持したまま、動作を一時停止します。PocketNT を開くと再開します。Android がアプリを終了した場合や、Windows をシャットダウンした場合、端末を再起動した場合は、保存していない作業内容が失われます。</string>
+    <string name="sleep_no_notification">通知がオフになっています。再開するにはアプリを開いてください。</string>
+    <string name="sleep_visible">先に Windows を表示しているほかの画面を閉じるか、外部ディスプレイを取り外してください。</string>
+    <string name="sleep_failed">スリープ状態を変更できませんでした。</string>
+    <string name="sleeping">Windows はスリープ中です</string>
+    <string name="sleep_resume">再開</string>
+    <string name="sleep_resume_about">タップすると作業を再開できます。</string>
+    <string name="sleep_pending">Windows はバックグラウンドで動作中 · 自動スリープ有効</string>
+</resources>

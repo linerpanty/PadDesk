@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Android タブレット向けガイド
+    url: https://github.com/linerpanty/PadDesk/blob/main/docs/tablet.md
+    about: PadDesk の動作条件、解像度の選び方、実機での確認手順を調べられます。
+  - name: 既知の制限
+    url: https://github.com/linerpanty/PadDesk/blob/main/docs/roadmap.md#既知の制限
+    about: PadDesk の既知の制限や実機での確認項目を調べられます。
+  - name: PadDesk のリリース
+    url: https://github.com/linerpanty/PadDesk/releases
+    about: 最新版の変更点を確認し、署名済み APK をダウンロードできます。

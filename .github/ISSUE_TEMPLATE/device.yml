@@ -1,0 +1,52 @@
+name: 端末での動作報告
+description: セットアップやデスクトップの表示など、端末ごとの動作や不具合を報告できます。
+labels: [device]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        タイトルには「セットアップ後に画面が黒いままになる」など、状況を短く書いてください。
+        PadDesk の「ヘルプとフィードバック」→「問題を報告」からこのフォームを開くと、端末やバージョンの情報が自動で入力されます。
+  - type: input
+    id: phone
+    attributes:
+      label: 端末名と Android のバージョン
+      placeholder: タブレットの型番、Android 15
+    validations: { required: true }
+  - type: input
+    id: chip
+    attributes:
+      label: SoC または GPU（分かる場合）
+      placeholder: 問題報告のプレビューにある GPU 名など
+  - type: input
+    id: version
+    attributes:
+      label: PadDesk のバージョンと Windows の言語
+      description: バージョンは「PadDesk について」またはログのファイル名で確認できます。
+      placeholder: 0.3.15、日本語
+    validations: { required: true }
+  - type: dropdown
+    id: far
+    attributes:
+      label: どこまで動作しましたか？
+      options:
+        - セットアップが完了しない
+        - デスクトップが表示されない
+        - デスクトップは表示されるがプログラムが起動しない
+        - プログラムは動くが問題がある
+        - 試した範囲では正常に動作する
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes:
+      label: 実際の動作
+      description: 試した操作と結果を書いてください。表示に問題がある場合は、画面の向き、解像度、外部モニターの有無もお知らせください。
+  - type: textarea
+    id: log
+    attributes:
+      label: ログ
+      description: |
+        問題が起きた直後に「ヘルプとフィードバック」→「問題を報告」→「保存して GitHub を開く」を選んでください。ログは通常、端末の `Download/PocketNT` フォルダーに保存されます。
+        ログには直近 3 回分の Windows の起動記録と Android の記録が含まれます。内容を確認し、個人情報や公開したくない情報を削除してから、この欄に添付してください。
+        ファイルを保存できない場合は、同じ手順で内容を確認してレポート本文を貼り付けるか、ログを取得できない理由を書いてください。
+    validations: { required: true }

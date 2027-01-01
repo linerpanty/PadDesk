@@ -1,0 +1,21 @@
+name: 機能の提案
+description: PadDesk に追加してほしい機能や操作方法の改善を提案できます。
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        タイトルには「外部モニターごとに解像度を保存したい」など、希望する機能を短く書いてください。
+  - type: textarea
+    id: idea
+    attributes:
+      label: 希望する機能と使い道
+      description: どんな場面で、どのような操作ができると便利かを教えてください。
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: PadDesk のバージョンと端末名
+      description: 「PadDesk について」でバージョンを確認してください。最新版ではすでに希望の機能を使える場合があります。
+      placeholder: 0.3.15、端末の型番
+    validations: { required: true }

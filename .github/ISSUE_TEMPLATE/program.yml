@@ -1,0 +1,37 @@
+name: Windows プログラムの不具合
+description: 特定のプログラムが起動しない、途中で終了するなどの不具合を報告できます。
+labels: [program]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        タイトルには「サインイン後に Telegram が閉じる」など、プログラム名と症状を書いてください。
+        PadDesk の「ヘルプとフィードバック」→「問題を報告」で「特定のプログラムの問題」を選ぶと、バージョンや端末の情報が自動で入力されます。
+  - type: input
+    id: program
+    attributes:
+      label: プログラム名、バージョン、入手先
+      description: ARM64 版、x64 版、x86 版（32 ビット）のどれを使ったかも、分かれば記入してください。
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: PadDesk のバージョン、Windows の言語、端末名
+      description: バージョンは「PadDesk について」またはログのファイル名で確認できます。
+      placeholder: 0.3.15、日本語、端末の型番
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順、期待した動作、実際の動作
+      description: 問題が起きるまでの操作を順番に書いてください。
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes:
+      label: ログ
+      description: |
+        問題が起きた直後に「ヘルプとフィードバック」→「問題を報告」→「保存して GitHub を開く」を選んでください。ログは通常、端末の `Download/PocketNT` フォルダーに保存されます。
+        ログには直近 3 回分の Windows の起動記録と Android の記録が含まれます。内容を確認し、個人情報や公開したくない情報を削除してから、この欄に添付してください。
+        ファイルを保存できない場合は、同じ手順で内容を確認してレポート本文を貼り付けるか、ログを取得できない理由を書いてください。
+    validations: { required: true }

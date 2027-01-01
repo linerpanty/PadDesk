@@ -1,0 +1,8 @@
+<resources>
+    <string name="typing_fit">入力時のデスクトップの高さを調整（縦横別）</string>
+    <string name="typing_overlay">全画面でキーボードを重ねて表示</string>
+    <string name="typing_auto">自動 · キーボードの上にデスクトップ全体を表示</string>
+    <string name="typing_pan">拡大率を維持して入力位置に追従</string>
+    <string name="typing_percent">上から %1$d%% に固定 · キーボードの開閉時も維持</string>
+    <string name="touch_taskbar">タッチ操作用にタスクバーのボタンを広げる</string>
+</resources>

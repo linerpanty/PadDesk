@@ -1,0 +1,368 @@
+# What needs Android itself is left for a phone: real GPUs, video decoders, the app (docs/development.md).
+# Code of pull requests runs here, so the token can only read, and there are no secrets.
+name: ビルドとテスト
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.plan.outputs.windows }}
+      site: ${{ steps.plan.outputs.site }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2  # a pull request is checked out as merged: the first parent is what it goes into
+      - run: python3 scripts/check_tree.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: ./scripts/test_pad_host.sh
+      - run: python3 scripts/issue_title.py --test
+      - run: for f in scripts/*.sh linux/*.sh macos/*.sh scripts/local/macos/adb; do bash -n "$f" || exit 1; done
+      - run: python3 -m compileall -q scripts
+      - name: 必要なテストの判定
+        id: plan
+        run: |
+          windows=true site=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(git diff --name-only HEAD^1 HEAD)
+            echo "$files"
+            grep -qE '^(kernel|setup|shell|driver|tests|scripts|linux|\.github/workflows)/|^docs/linux\.md$|/WindowsImage\.java$' <<< "$files" || windows=false
+            grep -qE '^(site|docs|\.github/workflows)/' <<< "$files" || site=false
+          fi
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          echo "site=$site" >> "$GITHUB_OUTPUT"
+          echo "windows: $windows, site: $site"
+
+  # Legacy desktop and guest suites package PocketNT-branded applications.
+  desktop:
+    if: ${{ !github.event.repository.private && github.repository == 'everettjf/PocketNT' }}
+    strategy:
+      matrix:
+        include:
+          - {cpu: arm64, computer: ubuntu-24.04-arm}
+          - {cpu: x64, computer: ubuntu-24.04}
+    name: desktop (${{ matrix.cpu }})
+    runs-on: ${{ matrix.computer }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./linux/build_desktop.sh ${{ matrix.cpu }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.cpu }}
+          path: |
+            build/linux-${{ matrix.cpu }}/pocketnt-desktop
+            build/linux-${{ matrix.cpu }}/pntgpu
+            build/linux-${{ matrix.cpu }}/pntvk
+            build/linux-src/SDL3-*/LICENSE.txt
+          retention-days: 3
+
+  apk:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      POCKETNT_REQUIRE_ARM64EC: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Ninja、Zig、llvm-mingw、Android 開発ツールのインストール
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq ninja-build
+          pip install --break-system-packages ziglang==0.17.0
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
+          sudo chmod +x /usr/local/bin/zig && zig version
+          curl -fLsS -o /tmp/llvm-mingw.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz
+          echo "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be  /tmp/llvm-mingw.tar.xz" | sha256sum -c -
+          sudo mkdir -p /opt/llvm-mingw && sudo tar -xJf /tmp/llvm-mingw.tar.xz -C /opt/llvm-mingw --strip-components=1 && rm /tmp/llvm-mingw.tar.xz
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "build-tools;36.0.0" "platforms;android-37.0" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: テスト用署名鍵の作成
+        run: |
+          mkdir -p ~/.android
+          keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Android Debug"
+      - name: PadDesk のテストビルドとアプリ ID の確認
+        run: |
+          ./scripts/build_apk.sh
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify build-apk/PocketNT.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging build-apk/PocketNT.apk > build-apk/badging.txt
+          grep -F "package: name='dev.linerpanty.paddesk.dev' " build-apk/badging.txt
+          grep -Fx "application-label:'PadDesk Dev'" build-apk/badging.txt
+          grep -Fx application-debuggable build-apk/badging.txt
+          unzip -tq build-apk/PocketNT.apk
+
+      - uses: actions/upload-artifact@v4
+        if: github.repository == 'everettjf/PocketNT'
+        with:
+          name: kernel-arm64
+          path: |
+            build/android/pocketnt
+            build/android/pntsetup
+          retention-days: 3
+      - name: x64 版カーネルのビルド
+        if: github.repository == 'everettjf/PocketNT'
+        run: CPU=x64 ./scripts/build_kernel.sh
+      - uses: actions/upload-artifact@v4
+        if: github.repository == 'everettjf/PocketNT'
+        with:
+          name: kernel-x64
+          path: |
+            build/android-x64/pocketnt
+            build/android-x64/pntsetup
+          retention-days: 3
+      - uses: actions/download-artifact@v4
+        if: github.repository == 'everettjf/PocketNT'
+        with: {pattern: desktop-*, path: build, merge-multiple: true}
+      - name: Linux 版のアーカイブ作成
+        if: github.repository == 'everettjf/PocketNT'
+        run: ./scripts/pack_linux.sh && ./scripts/pack_linux.sh x64
+      - uses: actions/upload-artifact@v4
+        if: github.repository == 'everettjf/PocketNT'
+        with:
+          name: PocketNT-linux-x64
+          path: build/PocketNT-*-linux-x64.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.repository == 'everettjf/PocketNT'
+        with:
+          name: PocketNT-linux-arm64
+          path: build/PocketNT-*-linux-arm64.tar.gz
+
+  site:
+    needs: checks
+    if: ${{ needs.checks.outputs.site == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
+  windows:
+    needs: [checks, apk, desktop]
+    if: ${{ github.repository == 'everettjf/PocketNT' && needs.checks.outputs.windows == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cpu: arm64, computer: ubuntu-24.04-arm, number: 12}
+          - {cpu: x64, computer: ubuntu-24.04, number: 9, images: --x64}
+    name: windows (${{ matrix.cpu }})
+    runs-on: ${{ matrix.computer }}
+    timeout-minutes: 40
+    env:
+      PNT_DIR: ${{ github.workspace }}/pnt
+      POCKETNT_REQUIRE_ARM64EC: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-${{ matrix.cpu }}
+          path: pnt
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-${{ matrix.cpu }}
+          path: desktop
+      - name: 端末に近い検証環境とソフトウェア GPU の準備
+        run: |
+          uname -a
+          lscpu | grep 'Model name'
+          sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends mesa-vulkan-drivers libvulkan1
+          cp desktop/linux-${{ matrix.cpu }}/* pnt/ && ln -s pocketnt-desktop pnt/pntsound && chmod +x pnt/*
+          POCKETNT_GPU=llvmpipe pnt/pntgpu --probe
+          sudo sysctl kernel.yama.ptrace_scope=0  # Windows' processes read each other's memory
+          sudo scripts/local/tzdata.py /system/usr/share/zoneinfo/tzdata
+      - name: シェルとドライバーのビルド
+        run: |
+          pip install --break-system-packages ziglang==0.17.0
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
+          sudo chmod +x /usr/local/bin/zig
+          if [ ${{ matrix.cpu }} = arm64 ]; then
+            arch=aarch64 sum=8285046ceb5fb848bcdb8db2bdaef075725453b128ab339f8d4498140dd62eb5
+          else
+            arch=x86_64 sum=7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be
+          fi
+          curl -fLsS -o /tmp/llvm-mingw.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-$arch.tar.xz
+          echo "$sum  /tmp/llvm-mingw.tar.xz" | sha256sum -c -
+          sudo mkdir -p /opt/llvm-mingw && sudo tar -xJf /tmp/llvm-mingw.tar.xz -C /opt/llvm-mingw --strip-components=1 && rm /tmp/llvm-mingw.tar.xz
+          export PATH="/opt/llvm-mingw/bin:$PATH"
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+          ./scripts/build_driver.sh
+          ./scripts/build_shell.sh
+      - name: Microsoft から Windows を取得
+        run: python3 scripts/get_windows.py ${{ matrix.images }} en windows.esd
+      - name: Windows のインストール
+        run: |
+          chmod +x pnt/pocketnt pnt/pntsetup
+          edition=$(pnt/pntsetup list windows.esd | awk -F'\t' '$2 == "Professional" && $5 == "${{ matrix.number }}" && $7 == "Client" { print $1; exit }')
+          pnt/pntsetup install windows.esd "$edition" pnt/rootfs | tail -1
+          rm windows.esd
+          if [ ${{ matrix.cpu }} = x64 ]; then
+            cp build/guest/pntshell64.exe pnt/rootfs/Windows/System32/pntshell.exe
+            for d in d3d audio sxs ui gl vk; do
+              cp build/guest/x64/pnt$d.dll pnt/rootfs/Windows/System32/pnt$d.dll
+              cp build/guest/pnt${d}32.dll pnt/rootfs/Windows/SysWOW64/pnt$d.dll
+            done
+          else
+            cp build/guest/pntshell.exe build/guest/pnt{d3d,audio,sxs,ui,gl,vk}{,64}.dll pnt/rootfs/Windows/System32/
+          fi
+          df -h .
+      - name: 起動の確認
+        run: cd pnt && timeout 120 ./pocketnt --root rootfs cmd.exe /c ver
+      - name: ゲスト環境のテスト
+        run: |
+          sudo prlimit --pid $$ --nice=40  # as Android: a process may take back a lower priority
+          GPU=llvmpipe ./scripts/test_local.sh
+      - name: 32 ビットのゲスト環境のテスト
+        if: ${{ !cancelled() && matrix.cpu == 'x64' }}
+        run: |
+          sudo prlimit --pid $$ --nice=40
+          X86=1 GPU=llvmpipe ./scripts/test_local.sh
+      - name: ARMv8.0 相当の環境でテスト
+        if: ${{ !cancelled() && matrix.cpu == 'arm64' }}
+        run: |
+          sudo prlimit --pid $$ --nice=40  # as Android: a process may take back a lower priority
+          OLD_CPU=1 ./scripts/test_local.sh
+      - name: Linux 4.14 相当の環境でテスト
+        if: ${{ !cancelled() && matrix.cpu == 'arm64' }}
+        run: |
+          sudo prlimit --pid $$ --nice=40  # as Android: a process may take back a lower priority
+          OLD_LINUX=1 ./scripts/test_local.sh
+
+  # No checkout, no root, no setting changed: only the archive and what docs/linux.md says.
+  linux:
+    needs: [checks, apk, desktop]
+    if: ${{ github.repository == 'everettjf/PocketNT' && needs.checks.outputs.windows == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cpu: arm64, computer: ubuntu-24.04-arm}
+          - {cpu: x64, computer: ubuntu-24.04}
+    name: linux (${{ matrix.cpu }})
+    runs-on: ${{ matrix.computer }}
+    timeout-minutes: 30
+    env:
+      POCKETNT_NO_COUNTER: 1  # a read of the cycle counter that was not replaced ends the program
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PocketNT-linux-${{ matrix.cpu }}
+      - name: テスト環境の確認
+        run: |
+          uname -a; getconf PAGESIZE; id; ulimit -e
+          cat /proc/sys/kernel/yama/ptrace_scope
+          test ! -e /system
+      - name: アーカイブの展開
+        run: |
+          tar -xzf PocketNT-*-linux-${{ matrix.cpu }}.tar.gz
+          ls -l PocketNT-linux-${{ matrix.cpu }}
+          ! find PocketNT-linux-${{ matrix.cpu }} -iname '*.esd' -o -iname 'ntdll.dll' | grep .
+      - name: 不足ファイルとエラー表示の確認
+        working-directory: PocketNT-linux-${{ matrix.cpu }}
+        run: |
+          code=0; ./pocketnt cmd.exe /c ver 2> said || code=$?
+          cat said; [ $code = 2 ]; grep -q 'There is no Windows' said
+          code=0; ./setup.sh < /dev/null 2> said || code=$?
+          cat said; [ $code = 1 ]; grep -q -- --accept-license said
+      - name: Windows のインストール
+        working-directory: PocketNT-linux-${{ matrix.cpu }}
+        run: |
+          ./setup.sh --accept-license
+          test ! -e windows-en.esd
+          du -sh rootfs
+      - name: プログラムの実行テスト
+        working-directory: PocketNT-linux-${{ matrix.cpu }}
+        run: |
+          # is NAME EXPECTED-CODE EXPECTED-TEXT COMMAND...: what a command prints has the text (a regular expression), and its code is this.
+          bad=0
+          is() {
+            local name=$1 code=$2 text=$3 got=0 out
+            shift 3
+            out=$(timeout 180 "$@" 2>&1 < /dev/null) || got=$?
+            out=${out//$'\r'/}
+            if [ $got = $code ] && grep -qE -- "$text" <<< "$out"; then echo "ok    $name: $(head -c 200 <<< "$out" | tr '\n' ' ')"
+            else echo "WRONG $name: code $got, not $code, or no \"$text\" in:"; echo "$out"; bad=1; fi
+          }
+          is version 0 'Microsoft Windows \[Version 10\.0\.26300\.' ./pocketnt cmd.exe /c ver
+          is PowerShell 0 '^42 Win32NT$' ./pocketnt powershell.exe -NoProfile -Command '"$(6*7) $([Environment]::OSVersion.Platform)"'
+          is "a code" 7 '^$' ./pocketnt cmd.exe /c exit 7
+          is "a code with 0 in its lowest bits" 1 '^$' ./pocketnt cmd.exe /c exit 256
+          is "PowerShell's code" 3 '^$' ./pocketnt powershell.exe -NoProfile -Command 'exit 3'
+          is "a program that fails" 1 'no-such-file' ./pocketnt findstr.exe x no-such-file
+          is "a program that starts another" 5 '^inner$' ./pocketnt cmd.exe /c 'cmd /c echo inner& cmd /c exit 5'
+          mkdir -p "$RUNNER_TEMP/a folder"
+          cp rootfs/Windows/System32/where.exe "$RUNNER_TEMP/a folder/mine.exe"
+          is "a program of Linux" 0 'cmd\.exe' ./pocketnt "$RUNNER_TEMP/a folder/mine.exe" cmd.exe
+          is "a folder of Linux" 0 '^mine\.exe$' ./pocketnt --cwd "Z:${RUNNER_TEMP//\//\\}\\a folder" cmd.exe /c dir /b
+          (cd / && is "from elsewhere" 0 '^there$' "$OLDPWD/pocketnt" cmd.exe /c echo there; exit $bad) || bad=1
+          is "time zone" 0 '^W\. Europe Standard Time$' env TZ=Europe/Berlin ./pocketnt tzutil.exe /g
+          is "names and certificates" 0 '^HTTP/.* 200' ./pocketnt curl.exe -sSI https://github.com/
+          is "a name of /etc/hosts" 0 '127\.0\.0\.1|::1' ./pocketnt powershell.exe -NoProfile -Command '[Net.Dns]::GetHostAddresses("localhost").IPAddressToString'
+          out=$(printf 'b\r\na\r\n' | timeout 60 ./pocketnt sort.exe | tr -d '\r' | tr '\n' ' ')
+          [ "$out" = "a b " ] && echo "ok    standard input" || { echo "WRONG standard input: $out"; bad=1; }
+          sleep 5
+          if pgrep -a pocketnt; then echo "WRONG something still runs"; bad=1; fi
+          exit $bad
+      - uses: actions/checkout@v4  # only now: the steps before have what a new user has
+        with: {path: source}
+      - name: Ctrl+C と外部からの終了処理のテスト
+        working-directory: PocketNT-linux-${{ matrix.cpu }}
+        run: |
+          python3 ../source/scripts/test_ctrl_c.py ./pocketnt
+          ./pocketnt ping.exe -n 50 127.0.0.1 > /dev/null & sleep 3
+          kill $!
+          sleep 5
+          if pgrep -a pocketnt; then echo "WRONG something still runs"; exit 1; fi
+      - name: デスクトップの表示テスト
+        working-directory: PocketNT-linux-${{ matrix.cpu }}
+        env: {KEEP: "${{ runner.temp }}/pictures"}
+        run: |
+          mkdir "$KEEP"
+          sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends xvfb weston fontconfig fonts-dejavu-core libxcursor1 libxi6 libxrandr2 libxss1 libxfixes3 libxkbcommon0 libdecor-0-0
+          ../source/scripts/test_linux_app.sh .
+          WAYLAND=1 ../source/scripts/test_linux_app.sh . explorer typing size
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ matrix.cpu }}
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: ほかの Linux ディストリビューションでテスト
+        working-directory: PocketNT-linux-${{ matrix.cpu }}
+        run: |
+          bad=0
+          for image in debian:stable-slim fedora:latest alpine:latest; do
+            got=0
+            out=$(timeout 300 docker run --rm -e POCKETNT_NO_COUNTER --user "$(id -u):$(id -g)" -v "$PWD:/pnt" -w /pnt "$image" \
+              ./pocketnt cmd.exe /c 'ver& exit 7' 2>&1 < /dev/null) || got=$?
+            echo "$image: code $got: $out"
+            [ $got = 7 ] && grep -q 'Microsoft Windows' <<< "$out" || bad=1
+          done
+          exit $bad

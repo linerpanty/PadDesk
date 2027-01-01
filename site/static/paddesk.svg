@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72">
+  <title>PadDesk</title>
+  <defs>
+    <linearGradient id="background" gradientUnits="userSpaceOnUse" x1="45" y1="18" x2="63" y2="90">
+      <stop stop-color="#2522DF"/><stop offset="1" stop-color="#0B079D"/>
+    </linearGradient>
+    <linearGradient id="cyan" gradientUnits="userSpaceOnUse" x1="56" y1="40" x2="70" y2="76">
+      <stop stop-color="#B0FAFF"/><stop offset="1" stop-color="#78F2FF"/>
+    </linearGradient>
+    <linearGradient id="shadow" gradientUnits="userSpaceOnUse" x1="50" y1="57" x2="53" y2="66">
+      <stop stop-color="#5967ED"/><stop offset="1" stop-color="#97C0FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="18" y="18" width="72" height="72" rx="16.5" fill="url(#background)"/>
+  <path id="desk" fill="url(#cyan)" d="M53,40 H63.5 C73.9,40 81.8,47.9 81.8,58.1 C81.8,68.3 73.9,76.3 63.5,76.3 H48.4 C46,76.3 44,74.3 44,71.9 V55 H54 V67.1 H62.6 C67.6,67.1 71.2,63.4 71.2,58.1 C71.2,53 67.6,49.1 62.6,49.1 H53 Z"/>
+  <path id="fold" fill="url(#shadow)" d="M44,56 H54 L60.5,46.9 C60.2,56.7 53.1,65.2 44,67.2 Z"/>
+  <path id="pad" fill="#FFFFFF" fill-rule="evenodd" d="M32,33.4 H46.3 C54.6,33.4 60.5,39.1 60.5,46.9 C60.5,54.5 54.6,60.5 46.3,60.5 H37.4 V68.9 C37.4,71.5 35.3,73.5 32.7,73.5 H32 C29.4,73.5 27.4,71.5 27.4,68.9 V38 C27.4,35.5 29.4,33.4 32,33.4 Z M37.4,42.3 V51.5 H45.4 C48.4,51.5 50.6,49.6 50.6,46.9 C50.6,44.3 48.4,42.3 45.4,42.3 Z"/>
+</svg>

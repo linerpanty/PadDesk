@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- The Windows image catalogue uses HTTP for this one distribution host.
+         Keep image verification independent of transport in WindowsImage. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">dl.delivery.mp.microsoft.com</domain>
+    </domain-config>
+</network-security-config>

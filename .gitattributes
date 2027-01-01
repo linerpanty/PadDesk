@@ -1,0 +1,7 @@
+# cmd.exe looks for labels in lines that end as Windows has them.
+*.cmd -text whitespace=cr-at-eol
+# process.cmd echoes a literal space before the ampersand.
+tests/guest/on_x64/process.expected whitespace=-blank-at-eol
+# Git Bash also needs a Unix shebang and line endings.
+*.sh text eol=lf
+scripts/*.py text eol=lf
