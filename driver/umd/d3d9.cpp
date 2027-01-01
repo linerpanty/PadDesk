@@ -1611,11 +1611,15 @@ HRESULT blt(Use& u, Texture9& from, u32 from_sub, RECT f, Texture9& to, u32 to_s
     quad(u, single_view(u, source, from_sub), max_u(1, source.width >> from_sub % source.mips), max_u(1, source.height >> from_sub % source.mips), f, to, to_sub, r, smooth);
     return S_OK;
 }
+// Fullscreen presentation can request a fill and a blit with a null destination.
+// Reject both before acquiring the GPU client or dereferencing texture handles.
 HRESULT WINAPI blit(HANDLE h, const BltArgs* a) {
+    if (!a || !a->from || !a->to) return E_INVALIDARG;
     Use u(h);
     return blt(u, *tex(a->from), a->from_sub, a->from_rect, *tex(a->to), a->to_sub, a->to_rect, a->flags & 2);
 }
 HRESULT WINAPI color_fill(HANDLE h, const ColorFillArgs* a) {
+    if (!a || !a->resource) return E_INVALIDARG;
     Use u(h);
     Texture9& t = *tex(a->resource);
     if (t.system || t.deep()) return S_OK;
