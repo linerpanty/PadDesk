@@ -88,14 +88,24 @@ bool answer(Query& q, bool wait) {
         D3D11_QUERY_DATA_SO_STATISTICS s{};
         if (!ask(q.first.get(), &s, sizeof s)) return false;
         q.value = s.NumPrimitivesWritten;
-    } else if (q.target == GL_PRIMITIVES_GENERATED) {
-        D3D11_QUERY_DATA_PIPELINE_STATISTICS s{};
-        if (!ask(q.first.get(), &s, sizeof s)) return false;
-        q.value = s.GSPrimitives ? s.GSPrimitives : s.IAPrimitives;
     } else {
-        UINT64 n = 0;
-        if (!ask(q.first.get(), &n, sizeof n)) return false;
-        q.value = q.target == GL_SAMPLES_PASSED ? n : n != 0;
+        UINT64 total = 0;
+        auto add = [&](ID3D11Query* segment) {
+            if (q.target == GL_PRIMITIVES_GENERATED) {
+                D3D11_QUERY_DATA_PIPELINE_STATISTICS s{};
+                if (!ask(segment, &s, sizeof s)) return false;
+                total += s.GSPrimitives ? s.GSPrimitives : s.IAPrimitives;
+            } else {
+                UINT64 n = 0;
+                if (!ask(segment, &n, sizeof n)) return false;
+                total += n;
+            }
+            return true;
+        };
+        if (!add(q.first.get())) return false;
+        for (auto& segment : q.previous) if (!add(segment.get())) return false;
+        q.previous.clear();
+        q.value = q.target == GL_SAMPLES_PASSED || q.target == GL_PRIMITIVES_GENERATED ? total : total != 0;
     }
     return q.done = true;
 }

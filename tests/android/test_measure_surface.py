@@ -13,6 +13,8 @@ import measure_surface as sf
 
 
 LAYER = sf.PREFIX + "#12345"
+SURFACE = "PadDesk frame#67890"
+SURFACE_LISTING = "RequestedLayerState{" + SURFACE + " parentId=34560 z=0}\n"
 LISTING = "RequestedLayerState{" + LAYER + " parentId=12300}\n"
 PS = "12346 13781 4819 pntgpu\n12345 22222 100 " + sf.APP + "\n"
 GPU = "12345 55555 4819 pntgpu\n"
@@ -33,6 +35,17 @@ class SurfaceTest(unittest.TestCase):
             with self.subTest(listing=listing), self.assertRaises(sf.MeasurementError):
                 sf.main_layer(listing)
 
+    def test_surface_only_or_with_vri(self):
+        for listing in (SURFACE, SURFACE_LISTING, LISTING + SURFACE_LISTING, SURFACE_LISTING + LISTING):
+            with self.subTest(listing=listing):
+                self.assertEqual(sf.main_layer(listing), SURFACE)
+        for invalid in ("PadDesk frame", "PadDesk frame#1; id", "PadDesk frame#3' extra",
+                        "PadDesk frame probe#123", "Other PadDesk frame#5", "PadDesk frame#123/other",
+                        "RequestedLayerState{PadDesk frame#8'; id parentId=5}",
+                        LISTING + SURFACE_LISTING + "PadDesk frame#8"):
+            with self.subTest(listing=invalid), self.assertRaises(sf.MeasurementError):
+                sf.main_layer(invalid)
+
     def test_second_column_only(self):
         text = dump(40, 32, 40) + f"27 0 42\n3 {sf.MAX_TIME} 5\n78 -1 9\n"
         self.assertEqual(sf.latency(text), (8_333_333, {40 * MS, 32 * MS}))
@@ -52,12 +65,12 @@ class SurfaceTest(unittest.TestCase):
             with self.assertRaises(sf.MeasurementError):
                 sf.app_uid()
 
-    def run_cli(self, dumps, listings=(LISTING,) * 3, processes=(PS,) * 3):
+    def run_cli(self, dumps, listings=(LISTING,) * 3, processes=(PS,) * 3, layer=LAYER):
         timings, layers, status = map(iter, (dumps, listings, processes))
         commands = {
             "cmd package list packages -U " + sf.APP: iter(["package:" + sf.APP + " uid:12345"]),
-            f"dumpsys SurfaceFlinger --list | grep -F '{sf.PREFIX}' || true": layers,
-            f"dumpsys SurfaceFlinger --latency '{LAYER}'": timings,
+            f"dumpsys SurfaceFlinger --list | grep -F -e {sf.PREFIX} -e 'PadDesk frame#' || true": layers,
+            f"dumpsys SurfaceFlinger --latency '{layer}'": timings,
             "ps -A -o UID,PID,PPID,NAME | grep '^ *12345 ' || true": status,
         }
 
@@ -84,11 +97,23 @@ class SurfaceTest(unittest.TestCase):
                 self.assertEqual(front.call_count, 3)
                 self.assertEqual([call.args[0] for call in clock.sleep.call_args_list], [0.5, 0.5])
         raw = output.getvalue()
-        for private in (sf.APP, "12345", "55555", "22222", "4819", "parentId", "VRI-"):
+        for private in (sf.APP, "12345", "55555", "22222", "4819", "parentId", "VRI-", SURFACE, "67890"):
             self.assertNotIn(private, raw)
         result = json.loads(raw)
         self.assertEqual(code, int("error" in result))
         return result
+
+    def test_surface_latency_quoted_and_switches_rejected(self):
+        both = LISTING + SURFACE_LISTING
+        result = self.run_cli([dump(10), dump(10, 20), dump(20, 30)], (both,) * 3, layer=SURFACE)
+        self.assertEqual(result["presentations"], 2)
+        self.assertEqual(result["present_fps"], 100)
+        for initial, changed, expected in ((both, LISTING, SURFACE), (LISTING, both, LAYER),
+                                           (both, both.replace("#67890", "#98"), SURFACE),
+                                           (both, both + "PadDesk frame#89", SURFACE)):
+            with self.subTest(changed=changed):
+                result = self.run_cli([dump(10), dump(10, 20, 30)], (initial, changed), layer=expected)
+                self.assertIn("error", result)
 
     def test_overlap_and_prior_frames(self):
         result = self.run_cli([dump(5, 10), dump(10, 110, 100, 110), dump(110, 140, 120)],

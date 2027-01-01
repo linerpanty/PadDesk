@@ -8,6 +8,24 @@
 
 using namespace gpu;
 
+static void extents() {
+    u32 n = 6;
+    assert(!transfer_extent(0, n, 5, 1)); // RGBA cannot be rounded to a block
+    assert(!transfer_extent(0, n, 5, 4)); // neither exact nor a full final block
+    n = 5;
+    assert(transfer_extent(0, n, 5, 1) && n == 5);
+    assert(transfer_extent(0, n, 5, 4) && n == 5);
+    n = 8;
+    assert(transfer_extent(0, n, 5, 4) && n == 5);
+    n = 4;
+    assert(!transfer_extent(4, n, 5, 1));
+    assert(!transfer_extent(1, n, 5, 4));
+    assert(transfer_extent(4, n, 5, 4) && n == 1);
+    assert(!transfer_extent(0, n, 5, 4));
+    assert(!transfer_extent(5, n, 5, 1));
+    assert(transfer_extent(0, n, 1, 4) && n == 1);
+}
+
 static void ranges() {
     TransferCmd k{};
     k.w = 13, k.h = 2, k.d = 1;
@@ -66,6 +84,7 @@ static void uploads() {
 }
 
 int main() {
+    extents();
     ranges();
     uploads();
 }

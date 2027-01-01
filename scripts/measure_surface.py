@@ -5,7 +5,8 @@ Bring a steady workload to the foreground and run
     python3 scripts/measure_surface.py --seconds 10
 
 The rate uses actual presentation times between the first and last NEW frames.
-It includes UI updates and may differ from guest FPS. Compare valid_seconds with
+It prefers the Surface desktop layer; older VRI timing includes UI updates.
+Neither is guest FPS. Compare valid_seconds with
 elapsed_seconds for idle time at either end. pntgpu_seen indicates that a process
 with that name was observed under the app UID, not a measurement of GPU use.
 """
@@ -13,6 +14,7 @@ import argparse
 import json
 import math
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -21,7 +23,9 @@ from measure_tablet import APP, check_front, select_device, shell
 
 
 PREFIX = f"VRI-{APP}/com.pocketnt.app.MainActivity"
-LAYER = re.compile(re.escape(PREFIX) + r"#[0-9]+")
+SURFACE = "PadDesk frame"
+LAYER = re.compile(rf"(?:{re.escape(SURFACE)}|{re.escape(PREFIX)})#[0-9]+")
+WRAPPED = re.compile(rf"RequestedLayerState\{{({LAYER.pattern})(?:\s+[^{{}}]*)?\}}")
 MAX_TIME = (1 << 63) - 1
 POLL_SECONDS = 0.5
 
@@ -31,21 +35,24 @@ class MeasurementError(Exception):
 
 
 def main_layer(listing):
-    names = []
+    surfaces, views = [], []
     for line in listing.splitlines():
         name = line.strip()
-        wrapped = re.fullmatch(r"RequestedLayerState\{(\S+?)(?:\s+[^{}]*)?\}", name)
+        wrapped = WRAPPED.fullmatch(name)
         if wrapped:
             name = wrapped.group(1)
         if LAYER.fullmatch(name):
-            names.append(name)
-    if len(names) != 1:
+            (surfaces if name.startswith(SURFACE + "#") else views).append(name)
+    # With Surface rendering, VRI still exists but only tracks the controls and overlays.
+    # Never hide an ambiguous Surface selection by falling back to VRI.
+    candidates = surfaces or views
+    if len(candidates) != 1:
         raise MeasurementError("Expected exactly one PadDesk desktop layer.")
-    return names[0]
+    return candidates[0]
 
 
 def app_uid():
-    out = shell("cmd package list packages -U " + APP)
+    out = shell("cmd package list packages -U " + shlex.quote(APP))
     matches = re.findall(rf"^package:{re.escape(APP)}\s+uid:(\d+)\s*$", out, re.M)
     if len(matches) != 1:
         raise MeasurementError("Cannot determine a unique PadDesk UID.")
@@ -83,10 +90,11 @@ def latency(out):
 def sample(seconds):
     check_front()
     uid = app_uid()
-    listing = f"dumpsys SurfaceFlinger --list | grep -F '{PREFIX}' || true"
+    listing = (f"dumpsys SurfaceFlinger --list | grep -F -e {shlex.quote(PREFIX)} "
+               f"-e {shlex.quote(SURFACE + '#')} || true")
     layer = main_layer(shell(listing))
     # Only the strictly matched name above can reach the shell.
-    command = f"dumpsys SurfaceFlinger --latency '{layer}'"
+    command = f"dumpsys SurfaceFlinger --latency {shlex.quote(layer)}"
     gpu_seen = gpu_present(uid)
     period, history = latency(shell(command))
     last = max(history)

@@ -5,35 +5,8 @@
 
 #include <algorithm>
 #include <functional>
-#include <mutex>
 
 namespace sm9 {
-
-u32 link(u32 usage, u32 index) {
-    if (usage == Position || usage == PositionT) return index ? kNoLink : 0;
-    if (usage == Color && index < 2) return kColor + index;
-    if (usage == TexCoord && index < 8) return kTexCoord + index;
-    if (usage == Fog && !index) return kFog;
-    if (usage == PointSize && !index) return kSize;
-    // Everything else is rare, and shaders are translated apart from each other: a value keeps the register it got when it first
-    // occurred, for all shaders. These registers are the coordinates' 8 to 15 and kOther and on: a coordinate has its own while
-    // nothing else is in it, the others begin at kOther and go on from the last coordinate's down.
-    static std::mutex mu;
-    static u32 owner[kClip];  // what is in a register, and 1; 0: nothing
-    std::lock_guard l(mu);
-    const u32 what = (usage << 8 | index) + 1;
-    const auto rare = [](u32 r) { return (r >= kTexCoord + 8 && r < kFog) || (r >= kOther && r < kClip); };
-    for (u32 r = kTexCoord + 8; r < kClip; ++r)
-        if (rare(r) && owner[r] == what) return r;
-    u32 to = kNoLink;
-    if (usage == TexCoord && index < 16 && !owner[kTexCoord + index]) to = kTexCoord + index;
-    for (u32 r = kOther; to == kNoLink && r < kClip; ++r)
-        if (!owner[r]) to = r;
-    for (u32 r = kFog; to == kNoLink && r-- > kTexCoord + 8;)
-        if (!owner[r]) to = r;
-    if (to != kNoLink) owner[to] = what;
-    return to;
-}
 
 namespace {
 
@@ -281,7 +254,7 @@ bool scan(const u32* code, u32 words, Shader& s) {
             if (k == rSAMPLER) s.samplers |= 1u << n;
             else if (k == rINPUT && !s.pixel) s.inputs.push_back({u8(usage), u8(index), u8(n)});
             else if (s.version >= 0x300 && k != rMISC)
-                if (const u32 l = link(usage, index); l != kNoLink) (s.pixel ? s.reads : s.writes) |= 1u << l;
+                if (const u32 l = s.links.add(usage, index); l != kNoLink) (s.pixel ? s.reads : s.writes) |= 1u << l;
             if (s.pixel && s.version < 0x300) use(i.p[1], false);
             continue;
         }
@@ -373,7 +346,7 @@ private:
             Instruction i;
             for (u32 at = 1; fetch(s_, at, i); at = i.next)
                 if (i.op == oDCL && type9(i.p[1]) == rOUTPUT) {
-                    const u32 l = link(i.p[0] & 0x1F, i.p[0] >> 16 & 0xF);
+                    const u32 l = vk_->links.find(i.p[0] & 0x1F, i.p[0] >> 16 & 0xF);
                     // Several values can be in one register: each is then told apart by its mask.
                     parts_.push_back({num9(i.p[1]), i.p[1] >> 16 & 0xF, l});
                 }
@@ -451,7 +424,7 @@ private:
         if (s_.version >= 0x300) {
             for (u32 at = 1; fetch(s_, at, i); at = i.next)
                 if (i.op == oDCL && type9(i.p[1]) == rINPUT) {
-                    const u32 l = link(i.p[0] & 0x1F, i.p[0] >> 16 & 0xF);
+                    const u32 l = s_.links.find(i.p[0] & 0x1F, i.p[0] >> 16 & 0xF);
                     of[num9(i.p[1])].push_back({0, i.p[1] >> 16 & 0xF, l});
                 }
         }

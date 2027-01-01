@@ -136,6 +136,8 @@
     <string name="display_presets">Presets</string>
     <string name="display_scale_auto_value">Scale: Auto (%1$d%% · %2$d DPI)</string>
     <string name="display_scale_custom_value">Scale: %1$d%% (%2$d DPI)</string>
+    <string name="display_surface">Use Surface rendering on the built-in display</string>
+    <string name="display_surface_about">Turn off for the original bitmap renderer. External displays and sharp scaling use bitmaps. If Surface rendering fails, the desktop switches to bitmaps.</string>
     <string name="display_smooth_zoom">Smooth scaling when zoomed</string>
     <string name="display_smooth_zoom_about">1:1 view is always crisp. Turn off for sharp nearest-neighbor pixels even when zoomed in.</string>
     <string name="display_stretch">Stretch the picture over the whole screen</string>

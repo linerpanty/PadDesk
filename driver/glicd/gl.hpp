@@ -262,7 +262,13 @@ bool copy_to_texture(Context& c, Device& d, Texture& t, int level, int layer, in
 // The pictures of a level or framebuffer, in the program's layout.
 bool read_back(Device& d, ID3D11Resource* from, UINT sub, int depth_at, const TextureFormat* f, int x, int y, int w, int h, int size_x, int size_y, Pixels as, u_char* to, size_t row);
 
-struct Query { GLenum target = 0; Com<ID3D11Query> first, last, clock; bool active = false, done = false; ULONGLONG value = 0; };
+struct Query {
+    GLenum target = 0;
+    Com<ID3D11Query> first, last, clock;
+    bool active = false, done = false;
+    ULONGLONG value = 0;
+    std::vector<Com<ID3D11Query>> previous;  // segments before internal clear draws
+};
 
 // ---- OpenGL before shaders ----------------------------------------------------------------------
 

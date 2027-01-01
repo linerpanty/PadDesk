@@ -110,6 +110,8 @@
     <string name="display_presets">プリセット</string>
     <string name="display_scale_auto_value">拡大率: 自動（%1$d%% · %2$d DPI）</string>
     <string name="display_scale_custom_value">拡大率: %1$d%%（%2$d DPI）</string>
+    <string name="display_surface">内蔵画面で Surface 描画を使う</string>
+    <string name="display_surface_about">オフにすると従来の描画方式に戻ります。外部モニターを使う場合、「ズーム時になめらかに表示」をオフにした場合、Surface 描画に失敗した場合は、従来の描画方式が使われます。</string>
     <string name="display_smooth_zoom">ズーム時になめらかに表示</string>
     <string name="display_smooth_zoom_about">等倍（1:1）表示は常にくっきりしています。オフにすると、拡大時もピクセルをぼかさずそのまま表示します。</string>
     <string name="display_stretch">画像を画面全体に引き伸ばす</string>

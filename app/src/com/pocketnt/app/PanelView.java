@@ -203,9 +203,9 @@ final class PanelView extends View {
         invalidate();
     }
 
-    /** Where the frame is in this view, and how large it is itself; null while none is shown. */
+    /** Where the Surface frame is in this view. */
     interface Placed {
-        void at(RectF where, int width, int height);
+        void at(RectF where);
     }
 
     private Placed placed;
@@ -311,10 +311,7 @@ final class PanelView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         if (externalTouchpad) {
-            if (placed != null) {
-                canvas.drawColor(Color.BLACK);
-                placed.at(null, 0, 0);
-            }
+            if (placed != null) canvas.drawColor(Color.BLACK);
             updateDst();
             drawTouchpad(canvas);
             pointerSeen.at(-1e6f, -1e6f);
@@ -327,12 +324,8 @@ final class PanelView extends View {
         }
         float scale = updateDst();
         if (placed != null) {
-            if (b.onSurface()) {
-                placed.at(dst, b.getWidth(), b.getHeight());
-            } else {  // the view draws this frame itself, as it did
-                canvas.drawColor(Color.BLACK);
-                placed.at(null, 0, 0);
-            }
+            if (b.onSurface()) placed.at(dst);
+            else canvas.drawColor(Color.BLACK);
         }
         Link.draw(canvas, b, dst, paint);
         if (link != null) link.drawDirect(canvas, dst.left, dst.top, dst.width() / b.getWidth(), dst.height() / b.getHeight(), paint);

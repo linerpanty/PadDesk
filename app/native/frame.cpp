@@ -93,6 +93,7 @@ struct Target {
     Slot slots[4];
     int width = 0, height = 0;
     uint64_t sends = 0;
+    uint64_t submitted = 0;  // last submitted buffer in this size, not a failed attempt
     int waited = 0;  // answers of Android that are still to come
     bool closed = false;
     // Where the frame is in the view's Surface, and the part of that Surface it may cover: as the view zooms and moves it.
@@ -103,7 +104,7 @@ struct Target {
 
 struct Sent {
     Target* target;
-    uint64_t number;
+    uint64_t previous;
 };
 
 // With the lock. The layer shows the part of the frame that is within the clip, as large as the view has it.
@@ -136,7 +137,8 @@ void drop(Slot& s) {
     s = Slot{};
 }
 
-// Android shows the buffer of this number now: those before it are ours again.
+// Each completion returns a fence only for the preceding submitted buffer on this layer.
+// Other callbacks may still be in flight. Never recycle their buffers or overwrite their fences.
 void shown(void* context, ASurfaceTransactionStats* stats) {
     Sent* sent = static_cast<Sent*>(context);
     Target* t = sent->target;
@@ -144,21 +146,17 @@ void shown(void* context, ASurfaceTransactionStats* stats) {
     {
         std::lock_guard<std::mutex> lock(t->mu);
         int fence = t->closed ? -1 : ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, t->layer);
-        Slot* before = nullptr;
         for (Slot& s : t->slots) {
-            if (!s.out || s.sent >= sent->number) continue;
+            if (!s.out || s.sent != sent->previous) continue;
             s.out = false;
-            if (!before || s.sent > before->sent) before = &s;
+            s.idle = std::exchange(fence, -1);
+            break;
         }
-        if (before && fence >= 0) {
-            if (before->idle >= 0) close(before->idle);
-            before->idle = fence;
-        } else if (fence >= 0) {
-            close(fence);
-        }
+        if (fence >= 0) close(fence);  // first submission, or the old size has already been retired
+        // close() may delete the last target as soon as we unlock.
+        t->back.notify_all();
         last = --t->waited == 0 && t->closed;
     }
-    t->back.notify_all();
     delete sent;
     if (last) delete t;
 }
@@ -242,6 +240,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_pocketnt_app_FramePixels_post(
         if (t->closed) return JNI_FALSE;
         if (t->width != frame_w || t->height != frame_h) {
             for (Slot& s : t->slots) drop(s);  // Android keeps the one it shows for itself
+            t->submitted = 0;  // keep sends monotonic so old callbacks cannot match new buffers
             t->width = frame_w;
             t->height = frame_h;
         }
@@ -288,8 +287,12 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_pocketnt_app_FramePixels_post(
     ARect part{todo.l, todo.t, todo.r, todo.b};
     void* bits = nullptr;
     int written = -1;
-    bool ok = has.stride >= uint32_t(frame_w) &&
-              AHardwareBuffer_lock(slot->buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, fence, &part, &bits) == 0 && bits;
+    bool ok = has.stride >= uint32_t(frame_w);
+    if (ok) {
+        ok = AHardwareBuffer_lock(slot->buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, fence, &part, &bits) == 0 && bits;
+    } else if (fence >= 0) {
+        close(fence);
+    }
     if (ok) {
         for (int row = todo.t; row < todo.b; ++row)
             convert(src + 4 * (size_t(row) * stride + todo.l),
@@ -315,8 +318,9 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_pocketnt_app_FramePixels_post(
     t->any = true;
     ASurfaceTransaction_setBufferTransparency(change, t->layer, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
     ASurfaceTransaction_setDamageRegion(change, t->layer, &damage, 1);
-    ASurfaceTransaction_setOnComplete(change, new Sent{t, number}, shown);
+    ASurfaceTransaction_setOnComplete(change, new Sent{t, t->submitted}, shown);
     ASurfaceTransaction_apply(change);
+    t->submitted = number;
     ASurfaceTransaction_delete(change);
     return JNI_TRUE;
 }

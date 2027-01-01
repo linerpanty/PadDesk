@@ -275,7 +275,18 @@ bool input(Context& c, Device& d, const Draw& w, int low, int high) {
     UINT strides[16] = {}, offsets[16] = {};
     UINT n = 0;
     Program::LayoutKey key;
+    // Pack all client arrays into a single upload. A second WRITE_DISCARD would
+    // invalidate any bindings collected before it, even before IASetVertexBuffers.
     std::vector<u_char> made;
+    LONGLONG relative[16] = {}, least = 0;
+    auto reserve = [&](int from, LONGLONG count, UINT step) -> u_char* {
+        const size_t start = (made.size() + 15) & ~size_t(15);
+        relative[n] = LONGLONG(start) - LONGLONG(from) * step;
+        least = std::max(least, -relative[n]);
+        if (count <= 0 || least + LONGLONG(start) + count * step > (1LL << 30)) return nullptr;
+        made.resize(start + size_t(count) * step);
+        return made.data() + start;
+    };
     for (const glsl::Variable& v : p.l.attributes) {
         int places = v.type.cols;
         for (int k : v.type.dims) places *= k;
@@ -288,9 +299,9 @@ bool input(Context& c, Device& d, const Draw& w, int low, int high) {
             if (v.type.base == glsl::Base::Uint) f = DXGI_FORMAT_R32G32B32A32_UINT;
             UINT divisor = 0;
             if (!a.on || (!a.buffer && !a.pointer)) {  // the same for all
-                const int here = vertices.put(d, &c.attribute[at], 16, 16);
-                if (here < 0) return false;
-                buffers[n] = vertices.buffer.get(), offsets[n] = here;
+                u_char* value = reserve(0, 1, 16);
+                if (!value) return false;
+                memcpy(value, &c.attribute[at], 16);
             } else {
                 divisor = a.divisor;
                 const int size = bytes_of(a);
@@ -303,29 +314,36 @@ bool input(Context& c, Device& d, const Draw& w, int low, int high) {
                     if (!buffers[n]) return false;
                 } else if (!a.buffer && !divisor && own != DXGI_FORMAT_UNKNOWN && a.integer == whole) {  // as it is, but close together
                     const UINT step = UINT(size + 3) & ~3u;
-                    made.resize(size_t(high - low + 1) * step);
+                    u_char* q = reserve(low, LONGLONG(high) - low + 1, step);
+                    if (!q) return false;
                     const u_char* p = a.pointer + ptrdiff_t(low) * stride;
-                    for (u_char *q = made.data(), *end = q + made.size(); q != end; q += step, p += stride) memcpy(q, p, size);
-                    const int here = vertices.put(d, made.data(), UINT(made.size()), 16, low > 0 ? ULONGLONG(low) * step : 0);
-                    if (here < 0) return false;
-                    f = own, buffers[n] = vertices.buffer.get(), strides[n] = step, offsets[n] = UINT(LONGLONG(here) - LONGLONG(low) * step);  // never below 0
+                    for (u_char* end = made.data() + made.size(); q != end; q += step, p += stride) memcpy(q, p, size);
+                    f = own, strides[n] = step;
                 } else {
                     const int from = divisor ? 0 : low, to = divisor ? (w.instances - 1) / int(divisor) + int(w.instance) : high;
                     if (a.buffer) a.buffer->here(d);
-                    made.assign(size_t(to - from + 1) * 16, 0);
+                    u_char* q = reserve(from, LONGLONG(to) - from + 1, 16);
+                    if (!q) return false;
                     const u_char* base = a.buffer ? a.buffer->data.data() + offset : a.pointer;
                     for (int i = from; i <= to; ++i) {
                         if (i < 0 || (a.buffer && offset + size_t(i) * stride + size > a.buffer->data.size())) continue;
-                        convert(a, base + size_t(i) * stride, made.data() + size_t(i - from) * 16);
+                        convert(a, base + size_t(i) * stride, q + size_t(i - from) * 16);
                     }
-                    // Vertex `from` is the first that is there.
-                    const int here = vertices.put(d, made.data(), UINT(made.size()), 16, from > 0 ? ULONGLONG(from) * 16 : 0);
-                    if (here < 0) return false;
-                    buffers[n] = vertices.buffer.get(), strides[n] = 16, offsets[n] = UINT(LONGLONG(here) - LONGLONG(from) * 16);
+                    strides[n] = 16;
                 }
             }
             e[n] = {"ATTR", UINT(at), f, n, 0, divisor ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA, divisor};
             key.at[n] = u_char(at), key.format[n] = u_short(f), key.divisor[n] = divisor;
+        }
+    }
+    if (!made.empty()) {
+        const int here = vertices.put(d, made.data(), UINT(made.size()), 16, ULONGLONG(least));
+        if (here < 0) return false;
+        for (UINT i = 0; i < n; ++i) if (!buffers[i]) {
+            const LONGLONG offset = here + relative[i];
+            if (offset < 0 || offset > UINT_MAX) return false;
+            buffers[i] = vertices.buffer.get();
+            offsets[i] = UINT(offset);
         }
     }
     key.n = u_char(n);

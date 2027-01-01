@@ -142,6 +142,7 @@ final class Session {
         menuButton = 0;
         pointerHeld = false;
         link = new Link(kernel.socket(), 0, shownWidth, shownHeight, run);
+        link.bitmaps(external.isActive());
         ++clipVersion;
         picture = null;
         shared = null;
@@ -688,10 +689,8 @@ final class Session {
         @Override
         public void onFrame(DesktopFrame frame) {
             if (!open()) return;
-            // The external screen draws the frame itself, and cannot if a Surface of the tablet has it.
-            Link l = link;
-            if (l != null) l.bitmaps(external.isActive());
-            if (external.isActive()) external.onFrame(frame);
+            // A last tablet frame may have been in flight when the external screen was connected.
+            if (external.isActive() && !frame.onSurface()) external.onFrame(frame);
             MainActivity d = desktop;
             if (d != null) d.onFrame(frame);
         }

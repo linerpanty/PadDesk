@@ -2,11 +2,17 @@
 
 PadDesk では、タッチ操作や画面の向きに合わせて Windows のデスクトップを調整できます。外部モニターには別の解像度と拡大率を設定できます。
 
-[PadDesk 0.3.18 をダウンロード](https://github.com/linerpanty/PadDesk/releases/tag/v0.3.18)　·　[描画と画質設定](#0315-の描画と画質設定)　·　[変更履歴](../CHANGELOG.md)　·　[過去の実機検証](#037-の実機検証)
+[PadDesk 0.3.19 をダウンロード](https://github.com/linerpanty/PadDesk/releases/tag/v0.3.19)　·　[描画と画質設定](#0315-の描画と画質設定)　·　[変更履歴](../CHANGELOG.md)　·　[過去の実機検証](#037-の実機検証)
+
+## 内蔵画面の描画方式を選ぶ
+
+内蔵画面では、Windows の画面が Surface に直接描画されます。「☰ → ディスプレイ → 内蔵画面で Surface 描画を使う」をオフにすると、従来の方式に戻せます。
+
+Surface の作成や描画に失敗した場合は、従来の方式に自動で切り替わります。外部モニターを使う場合や「ズーム時になめらかに表示」をオフにした場合も、従来の方式で描画されます。
 
 ## ダウンロードと上書き更新
 
-1. [0.3.18 のリリース](https://github.com/linerpanty/PadDesk/releases/tag/v0.3.18)を開きます。
+1. [0.3.19 のリリース](https://github.com/linerpanty/PadDesk/releases/tag/v0.3.19)を開きます。
 2. リリースの添付ファイルから **PadDesk.apk** をダウンロードします。SHA-256 を照合するときは、同じ版の値を使ってください。
 3. 初回は APK を開いて[セットアップ](install.md)を進めます。更新時は Windows で作業を保存し、PadDesk を終了してから APK を開いて **更新** を選びます。
 

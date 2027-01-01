@@ -270,8 +270,11 @@ final class ExternalOutput {
             svc.setExternalActive(true, activeDisplayName);
             syncSettings();
             Link link = session.link();
-            if (link != null && link.frame() != null && view != null) {
-                view.show(link.frame());
+            if (link != null) {
+                // Switch even if the display size is unchanged and the desktop is idle.
+                link.bitmaps(true);
+                DesktopFrame frame = link.frame();
+                if (frame != null && !frame.onSurface() && view != null) view.show(frame);
             }
             syncSize();
             notifyListener();
@@ -292,6 +295,8 @@ final class ExternalOutput {
     private void bringBack(SessionService svc, boolean wasActive) {
         pendingDisplayId = Display.INVALID_DISPLAY;
         closePresentationOnly();
+        Link link = session.link();
+        if (link != null) link.bitmaps(false);
         if (svc != null) svc.setExternalActive(false, null);
         if (wasActive) {
             Log.i(Kernel.TAG, "external output returned to phone");

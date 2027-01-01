@@ -3632,11 +3632,10 @@ VkBufferImageCopy region(const TransferCmd& c, const Image& im) {
 }
 
 // Whether a transfer lies in its image. The program's numbers go into sizes here, and to the GPU as they are.
-bool fits(const TransferCmd& k, const Image& im) {
+bool fit_transfer(TransferCmd& k, const Image& im) {
     if (k.mip >= 32 || k.mip >= std::max(1u, im.is.mips) || k.layer >= (im.is.dimension == 3 ? 1u : std::max(1u, im.is.layers))) return false;
     const u32 w = im.width(k.mip), h = im.height(k.mip), d = im.depth(k.mip);
-    if (k.x >= w || k.y >= h || k.z >= d) return false;
-    return k.w <= ((w - k.x + 3) & ~3u) && k.h <= ((h - k.y + 3) & ~3u) && k.d <= d - k.z;  // whole blocks may reach over the edge
+    return transfer_extent(k.x, k.w, w, im.format.block) && transfer_extent(k.y, k.h, h, im.format.block) && k.z < d && k.d <= d - k.z;
 }
 
 void upload_decoded(const TransferCmd& k, Image& im, const u8* data) {
@@ -4444,11 +4443,11 @@ void run(const Command* c, const Op op, const u32 size) {
 
     case Op::ImageUpload:
     case Op::ImageReadback: {
-        const TransferCmd k = as<TransferCmd>(c, size);  // ours: it is checked, then used
+        TransferCmd k = as<TransferCmd>(c, size);  // ours: it is checked, then used
         Image* im = g_images.get(k.image);
         if (!im || !k.w || !k.h || !k.d) break;
         bool up = op == Op::ImageUpload;
-        if (!fits(k, *im)) {
+        if (!fit_transfer(k, *im)) {
             refuse(op, "it is not in its image");
             break;
         }

@@ -270,7 +270,7 @@ void APIENTRY ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, 
 
 // One color on a rectangle of what is drawn on, for the parts of the pixels that the mask names: drawn, where Direct3D's clearing cannot do it.
 // Of a picture with layers, only the first one.
-void fill(Device& d, ID3D11RenderTargetView* to, const float v[4], const D3D11_RECT& r, const bool mask[4]) {
+void fill(Context& c, Device& d, ID3D11RenderTargetView* to, const float v[4], const D3D11_RECT& r, const bool mask[4]) {
     // Never freed: when a process ends, it is too late for Direct3D.
     static auto& color = *new Com<ID3D11Buffer>;
     static auto& plain = *new Com<ID3D11RasterizerState>;
@@ -331,7 +331,31 @@ void fill(Device& d, ID3D11RenderTargetView* to, const float v[4], const D3D11_R
     x.PSSetShader(shaders[kind].get(), nullptr, 0);
     ID3D11Buffer* k = color.get();
     x.PSSetConstantBuffers(0, 1, &k);
+    // A masked clear is not user geometry. Split the affected queries without
+    // synchronizing the CPU; query.cpp combines the segments on result retrieval.
+    Query* resume[4];
+    unsigned count = 0;
+    for (auto [target, name] : c.asking) {
+        if (!name || (target != GL_SAMPLES_PASSED && target != GL_ANY_SAMPLES_PASSED &&
+                      target != GL_ANY_SAMPLES_PASSED_CONSERVATIVE && target != GL_PRIMITIVES_GENERATED)) continue;
+        auto it = c.queries.find(name);
+        if (it == c.queries.end() || !it->second->active || it->second->target != target) continue;
+        Query& q = *it->second;
+        D3D11_QUERY_DESC desc;
+        q.first->GetDesc(&desc);
+        Com<ID3D11Query> next;
+        if (FAILED(d.device->CreateQuery(&desc, next.put()))) {
+            for (unsigned i = 0; i < count; ++i) x.Begin(resume[i]->first.get());
+            forget(d);
+            return c.fail(GL_OUT_OF_MEMORY);
+        }
+        x.End(q.first.get());
+        q.previous.push_back(std::move(q.first));
+        q.first = std::move(next);
+        resume[count++] = &q;
+    }
     x.Draw(3, 0);
+    for (unsigned i = 0; i < count; ++i) x.Begin(resume[i]->first.get());
     forget(d);
 }
 
@@ -344,7 +368,7 @@ void clear_color(Context& c, Device& d, const Targets& t, int i, const float v[4
     if (r.left >= r.right || r.top >= r.bottom) return;
     if (all && r.left == 0 && r.top == 0 && r.right == t.w && r.bottom == t.h) d.context->ClearRenderTargetView(t.color[i], v);
     else if (all && d.context1) d.context1->ClearView(t.color[i], v, &r, 1);
-    else fill(d, t.color[i], v, r, m);
+    else fill(c, d, t.color[i], v, r, m);
 }
 void clear_depth(Context& c, Device& d, const Targets& t, GLbitfield what, float depth, int stencil) {
     const UINT parts = (what & GL_DEPTH_BUFFER_BIT && c.depth_mask ? D3D11_CLEAR_DEPTH : 0) | (what & GL_STENCIL_BUFFER_BIT && c.stencil[0].write & 255 ? D3D11_CLEAR_STENCIL : 0);

@@ -1546,10 +1546,9 @@ void take_line(const std::string& line, Client* from = nullptr) {
         if (std::sscanf(line.c_str(), "F %d", &fmt) == 1) {
             std::lock_guard lk(g_clients_mu);
             const bool want = fmt != 0;
-            if (from->rgba != want) {
-                from->rgba = want;
-                if (from->known) from->fresh = true;
-            }
+            // F also requests a full frame when the consumer changes without a format change.
+            from->rgba = want;
+            if (from->known) from->fresh = true;
         }
         if (from->known) display().ev.notify_all();
         return;

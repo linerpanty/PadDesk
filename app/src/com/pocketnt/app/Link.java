@@ -121,16 +121,16 @@ final class Link {
     private DesktopFrame.Buffer images;
     private volatile DesktopFrame frame;
     // Where a view has a Surface for the frame, it is written there and Android shows it without drawing the view
-    // again (PanelActivity.showPanel). All of this is guarded by surfaceLock, but for the two flags.
+    // again (PanelActivity.showPanel). The reader and SurfaceHolder callbacks share surfaceLock.
     private final Object surfaceLock = new Object();
-    private boolean toSurface;  // wanted, also while there is no Surface: then nothing is copied at all
+    private Object surfaceOwner; // a token, not an Activity: an old view may retire after its successor
     private long target;        // FramePixels.open, 0 without a Surface
     private boolean stale;      // the Surface does not have all of the frame
     private ByteBuffer shared;  // the frame the host composes, BGRX
     private int sharedWidth, sharedHeight, sharedStride;
     private boolean sharedRgba;
     private DesktopFrame surfaceFrame;
-    private volatile boolean bitmapsNeeded;  // somebody draws the frame itself, as the external screen does
+    private boolean bitmapsNeeded;  // somebody draws the frame itself, as the external screen does
     private volatile int overlays;  // counts changes of what drawDirect draws
     private volatile int ahbFd = -1;
     private DirectFrame.Swapchain directSwap;
@@ -226,51 +226,62 @@ final class Link {
         canvas.drawBitmap(b, null, new RectF(left, top, right, bottom), paint);
     }
 
-    /** Frames go to this Surface from now on, and are not drawn by a view; null while it has none. For any thread. */
-    void surface(android.view.Surface to) {
-        synchronized (surfaceLock) {
-            toSurface = true;
-            if (target != 0) FramePixels.close(target);
-            target = to != null && to.isValid() && FramePixels.AVAILABLE ? FramePixels.open(to) : 0;
-            stale = true;
-            if (target != 0 && placed != null)
-                FramePixels.place(target, placed.left, placed.top, placed.right, placed.bottom, clip.left, clip.top, clip.right, clip.bottom);
-            // What is on the display already does not come again by itself.
-            if (target != 0 && shared != null && !sharedRgba && !bitmapsNeeded
-                    && FramePixels.post(target, shared, sharedStride, sharedWidth, sharedHeight, 0, 0, sharedWidth, sharedHeight))
-                stale = false;
-        }
-    }
-
-    private RectF placed;  // where the view has the frame in its Surface
+    private RectF placed;
     private final Rect clip = new Rect();
 
-    /** The view shows the frame in this rectangle of its Surface, cut off at the clip: it zooms and moves it. */
-    void place(RectF where, Rect within) {
+    // Release only while holding surfaceLock, including when the Windows session is replaced in the same view.
+    private void releaseTarget() {
+        if (target != 0) FramePixels.close(target);
+        target = 0;
+        placed = null;
+        stale = true;
+    }
+
+    /** The host resends the whole frame even when the format stays the same. Do not read an acknowledged mapping
+     * from the UI thread: the host may already be composing another frame into it. */
+    private void refreshFrame() {
+        send(FramePixels.AVAILABLE ? "F 0" : "F 1");
+    }
+
+    void surface(Object owner, android.view.Surface to) {
         synchronized (surfaceLock) {
+            if (!open || surfaceOwner == owner) return;
+            releaseTarget();
+            surfaceOwner = owner;
+            if (to.isValid() && FramePixels.AVAILABLE) target = FramePixels.open(to);
+            if (target == 0) Log.w(Kernel.TAG, "Cannot create display surface, using bitmaps");
+        }
+        refreshFrame();
+    }
+
+    void place(Object owner, RectF where, Rect within) {
+        synchronized (surfaceLock) {
+            if (surfaceOwner != owner || target == 0) return;
             if (placed != null && placed.equals(where) && clip.equals(within)) return;
             placed = new RectF(where);
             clip.set(within);
-            if (target != 0) FramePixels.place(target, where.left, where.top, where.right, where.bottom, within.left, within.top, within.right, within.bottom);
+            FramePixels.place(target, where.left, where.top, where.right, where.bottom,
+                    within.left, within.top, within.right, within.bottom);
         }
     }
 
-    /** The views draw the frame themselves again, from bitmaps. */
-    void noSurface() {
+    void noSurface(Object owner) {
         synchronized (surfaceLock) {
-            if (!toSurface) return;
-            toSurface = false;
-            if (target != 0) FramePixels.close(target);
-            target = 0;
+            if (surfaceOwner != owner) return;
+            surfaceOwner = null;
+            releaseTarget();
         }
-        send(FramePixels.AVAILABLE ? "F 0" : "F 1");  // the host sends all of the frame again
+        refreshFrame();
     }
 
-    /** Whether somebody draws the frame itself and so needs bitmaps, whatever Surface there is. */
+    /** The external screen draws its own bitmaps, even if the tablet still has a Surface. */
     void bitmaps(boolean needed) {
-        if (bitmapsNeeded == needed) return;
-        bitmapsNeeded = needed;
-        if (needed) send(FramePixels.AVAILABLE ? "F 0" : "F 1");  // the host sends all of the frame again
+        synchronized (surfaceLock) {
+            if (bitmapsNeeded == needed) return;
+            bitmapsNeeded = needed;
+            stale = true;
+        }
+        refreshFrame();
     }
 
     /** Changes with each new picture that drawDirect draws. */
@@ -290,7 +301,11 @@ final class Link {
     }
 
     void close() {
-        open = false;
+        synchronized (surfaceLock) {
+            open = false;
+            surfaceOwner = null;
+            releaseTarget();
+        }
         LocalSocket s = socket;
         try {
             if (s != null) s.close();
@@ -396,7 +411,7 @@ final class Link {
                 sharedRgba = rgba;
                 surfaceFrame = DesktopFrame.onSurface(v[0], v[1], v[2] / 4, shared);
                 stale = true;
-                surface = toSurface && !rgba && !bitmapsNeeded && FramePixels.AVAILABLE;
+                surface = target != 0 && !rgba && !bitmapsNeeded && FramePixels.AVAILABLE;
             }
             // Two bitmaps as large as the desktop are only made when a view draws them.
             if (!surface) images = new DesktopFrame.Buffer(v[0], v[1], v[2] / 4, shared, rgba);
@@ -590,19 +605,24 @@ final class Link {
     /** Writes what changed to the Surface. Null where a view is to draw the frame instead. */
     private DesktopFrame post(int x, int y, int w, int h) {
         synchronized (surfaceLock) {
-            if (!toSurface || bitmapsNeeded || sharedRgba || shared == null || !FramePixels.AVAILABLE) {
+            if (target == 0 || bitmapsNeeded || sharedRgba || shared == null || !FramePixels.AVAILABLE) {
                 stale = true;
                 return null;
             }
             images = null;
             if (x < 0 || y < 0 || w <= 0 || h <= 0 || w > sharedWidth - x || h > sharedHeight - y) return surfaceFrame;
-            if (target == 0) {
-                stale = true;  // nobody sees it: all of it when there is a Surface again
-            } else if (stale) {
-                stale = !FramePixels.post(target, shared, sharedStride, sharedWidth, sharedHeight, 0, 0, sharedWidth, sharedHeight);
-            } else if (!FramePixels.post(target, shared, sharedStride, sharedWidth, sharedHeight, x, y, w, h)) {
-                stale = true;
+            if (stale) {
+                x = y = 0;
+                w = sharedWidth;
+                h = sharedHeight;
             }
+            if (!FramePixels.post(target, shared, sharedStride, sharedWidth, sharedHeight, x, y, w, h)) {
+                // Reuse this very update before acknowledging it. A static desktop may never send another.
+                Log.w(Kernel.TAG, "Cannot post display frame, using bitmaps");
+                releaseTarget();
+                return null;  // images == null forces copy() to start with a complete bitmap
+            }
+            stale = false;
             return surfaceFrame;
         }
     }

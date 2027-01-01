@@ -622,17 +622,24 @@ public final class MainActivity extends PanelActivity {
         return debug ? intent.getStringExtra("run") : null;
     }
 
-    /** For development only: how it is on another phone, or with another version. */
-    @Override
-    protected boolean surfaceFrames() {
-        return FramePixels.AVAILABLE && getSharedPreferences("app", MODE_PRIVATE).getBoolean("surface frames", true);
+    private static final String PREF_SURFACE = "surface frames";
+
+    private boolean preferSurface() {
+        return getSharedPreferences("app", MODE_PRIVATE).getBoolean(PREF_SURFACE, true);
     }
 
+    @Override
+    protected boolean surfaceFrames() {
+        // SurfaceControl does not let us select nearest-neighbor filtering.
+        return session.isDesktop(this) && FramePixels.AVAILABLE && preferSurface() && savedSmoothZoom();
+    }
+
+    /** For development only: how it is on another phone, or with another version. */
     private void pretend(Intent intent) {
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) return;
         Gpu.pretend = intent.getStringExtra("gpu");
         if (intent.hasExtra("surface"))  // for the next start: the view is made before this
-            getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("surface frames", intent.getBooleanExtra("surface", false)).apply();
+            getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean(PREF_SURFACE, intent.getBooleanExtra("surface", false)).apply();
         Updates.pretendCurrent = intent.getStringExtra("version");
         Updates.pretendLatest = intent.getStringExtra("latest");
     }
@@ -1147,6 +1154,19 @@ public final class MainActivity extends PanelActivity {
         nlp.topMargin = dp(4);
         root.addView(smoothNote, nlp);
 
+        CheckBox surfaceBox = new CheckBox(dlgCtx);
+        surfaceBox.setChecked(preferSurface());
+        if (!external && FramePixels.AVAILABLE) {
+            surfaceBox.setMinHeight(dp(48));
+            surfaceBox.setText(R.string.display_surface);
+            root.addView(surfaceBox, blp);
+            TextView surfaceNote = new TextView(dlgCtx);
+            surfaceNote.setText(R.string.display_surface_about);
+            surfaceNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            surfaceNote.setTextColor(getColor(R.color.faint));
+            root.addView(surfaceNote, nlp);
+        }
+
         CheckBox stretchBox = new CheckBox(dlgCtx);
         stretchBox.setMinHeight(dp(48));
         stretchBox.setText(R.string.display_stretch);
@@ -1275,6 +1295,7 @@ public final class MainActivity extends PanelActivity {
                     // Applying an unrelated setting must not turn an automatic, window-dependent default into a preference.
                     if (resEdited[0]) edit.putInt(profile + PREF_RES_SCALE, resChosen[0]);
                     if (bc1Box.isChecked() != savedBc1) edit.putBoolean(Gpu.PREF_BC1_RGBA, bc1Box.isChecked());
+                    if (!external && surfaceBox.isChecked() != preferSurface()) edit.putBoolean(PREF_SURFACE, surfaceBox.isChecked());
                     if (!external && touchBox.isChecked() != touchTaskbar()) edit.putBoolean(TOUCH_TASKBAR, touchBox.isChecked());
                     edit.putInt(external ? profile + PREF_DISPLAY_SCALE : PREF_DISPLAY_SCALE, chosen[0])
                             .putInt(profile + PREF_RES_W, DisplayProfile.width(number(customW, initialW)))
@@ -1296,6 +1317,7 @@ public final class MainActivity extends PanelActivity {
                     Older.theme(MainActivity.this, mode);
                     if (panel != null) panel.typingHeight(typingHeight());
                     if (panel != null) panel.setSmoothWhenZoomed(smooth);
+                    attachSurface();
                     if (panel != null) panel.setZoomable(savedZoom());
                     if (panel != null) panel.setThreeFingerMenu(savedThreeFingerMenu());
                     if (panel != null) panel.setFingerDraws(savedFingerDraws());

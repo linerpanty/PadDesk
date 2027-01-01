@@ -618,71 +618,68 @@ abstract class PanelActivity extends Activity implements Link.Listener {
 
     // ---- The panel ----
 
-    /**
-     * Whether the desktop's frame is written to a Surface of its own, which Android shows without drawing the views again:
-     * on for the desktop unless "surface frames" is set to false (adb: --ez surface false, on a debuggable build).
-     */
+    /** Only the desktop has a Surface. Other windows always draw bitmaps. */
     protected boolean surfaceFrames() {
         return false;
     }
 
+    private SurfaceBinding binding;
+    private final class SurfaceBinding implements SurfaceHolder.Callback {
+        private final Object owner = new Object();
+        private Link attached;
+        private android.view.Surface ready;
+
+        @Override
+        public void surfaceCreated(SurfaceHolder h) {
+            ready = h.getSurface();
+            if (this == binding) attachSurface();
+        }
+
+        @Override
+        public void surfaceChanged(SurfaceHolder h, int format, int width, int height) { }
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder h) {
+            ready = null;
+            bind(null);
+        }
+
+        void bind(Link next) {
+            if (attached == next) return;
+            if (attached != null) attached.noSurface(owner);
+            attached = next;
+            if (next != null) next.surface(owner, ready);
+        }
+    }
+
     private void addSurface(FrameLayout frame) {
+        if (binding != null) binding.bind(null);
+        binding = new SurfaceBinding();
         surface = new SurfaceView(this);
         surface.getHolder().setFormat(android.graphics.PixelFormat.RGBX_8888);
-        surface.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override
-            public void surfaceCreated(SurfaceHolder h) {
-                Link l = link();
-                if (l != null) l.surface(h.getSurface());
-            }
-
-            @Override
-            public void surfaceChanged(SurfaceHolder h, int format, int width, int height) { }
-
-            @Override
-            public void surfaceDestroyed(SurfaceHolder h) {
-                Link l = link();
-                if (l != null) l.surface(null);
-            }
-        });
-        surface.setVisibility(View.INVISIBLE);  // until the panel says where the frame is
+        surface.getHolder().addCallback(binding);
+        surface.setVisibility(View.INVISIBLE);
         frame.addView(surface, new FrameLayout.LayoutParams(-1, -1));
         panel.overSurface(this::placeSurface);
     }
 
-    /** The link is there now, or is another: it is to write to the Surface, if there is one yet. */
+    /** Keep drawing bitmaps until a usable Surface exists. Never wait for a Surface frame to make it visible. */
     protected void attachSurface() {
-        Link l = link();
-        if (l == null) return;
-        if (surface == null) {
-            l.noSurface();
-            return;
-        }
-        android.view.Surface s = surface.getHolder().getSurface();
-        l.surface(s != null && s.isValid() ? s : null);
+        if (binding == null || panel == null) return;
+        boolean enabled = surfaceFrames() && !panel.isExternalTouchpad();
+        surface.setVisibility(enabled ? View.VISIBLE : View.INVISIBLE);
+        binding.bind(enabled && binding.ready != null ? link() : null);
     }
 
     private final android.graphics.RectF surfaceAt = new android.graphics.RectF();
     private final Rect surfaceClip = new Rect();
 
-    /**
-     * From the panel as it is drawn: the frame is there, in the panel. The Surface is as large as the whole layout and stays
-     * so; the frame's own layer is moved and scaled within it, and cut off where the panel ends.
-     */
-    private void placeSurface(android.graphics.RectF where, int width, int height) {
-        if (surface == null) return;
-        if (where == null) {
-            if (surface.getVisibility() == View.VISIBLE) surface.post(() -> surface.setVisibility(View.INVISIBLE));
-            return;
-        }
-        Link l = link();
-        if (l != null) {
-            surfaceAt.set(where);
-            surfaceAt.offset(panel.getLeft(), panel.getTop());
-            surfaceClip.set(panel.getLeft(), panel.getTop(), panel.getRight(), panel.getBottom());
-            l.place(surfaceAt, surfaceClip);
-        }
-        if (surface.getVisibility() != View.VISIBLE) surface.post(() -> surface.setVisibility(View.VISIBLE));
+    private void placeSurface(android.graphics.RectF where) {
+        if (binding == null || binding.attached == null) return;
+        surfaceAt.set(where);
+        surfaceAt.offset(panel.getLeft(), panel.getTop());
+        surfaceClip.set(panel.getLeft(), panel.getTop(), panel.getRight(), panel.getBottom());
+        binding.attached.place(binding.owner, surfaceAt, surfaceClip);
     }
 
     // ---- The panel (continued) ----
@@ -699,7 +696,7 @@ abstract class PanelActivity extends Activity implements Link.Listener {
         panel.setZoomable(savedZoom());
         panel.setThreeFingerMenu(savedThreeFingerMenu());
         panel.setFingerDraws(savedFingerDraws());
-        if (surfaceFrames()) addSurface(frame);
+        if (this instanceof MainActivity && FramePixels.AVAILABLE) addSurface(frame);
         frame.addView(panel, new FrameLayout.LayoutParams(-1, -1));
         addExternalBar(frame);
         shortcuts = new LinearLayout(this);
@@ -1209,6 +1206,7 @@ abstract class PanelActivity extends Activity implements Link.Listener {
             panel.showKeyboard(false);
         }
         panel.setExternalTouchpad(active, name, w, h, session.external());
+        attachSurface();
         placePanel(beside);
         if (externalBar != null) {
             externalBar.setVisibility(active ? View.VISIBLE : View.GONE);

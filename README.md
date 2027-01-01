@@ -2,13 +2,13 @@
 
 Android スマホ・タブレットで Windows アプリを使うための実行環境です。タスクバーを指で操作したり、画面を縦にして文書を読んだりできます。外部モニターにもデスクトップを映せます。パソコンや root 権限は不要です。
 
-**[PadDesk 0.3.18 をダウンロード](https://github.com/linerpanty/PadDesk/releases/tag/v0.3.18)**　·　[SHA-256](https://github.com/linerpanty/PadDesk/releases/download/v0.3.18/PadDesk.apk.sha256)　·　[初回セットアップ](docs/install.md)　·　[タブレットの設定](docs/tablet.md)　·　[変更履歴](CHANGELOG.md)
+**[PadDesk 0.3.19 をダウンロード](https://github.com/linerpanty/PadDesk/releases/tag/v0.3.19)**　·　[SHA-256](https://github.com/linerpanty/PadDesk/releases/download/v0.3.19/PadDesk.apk.sha256)　·　[初回セットアップ](docs/install.md)　·　[タブレットの設定](docs/tablet.md)　·　[変更履歴](CHANGELOG.md)
 
-## 0.3.18 の変更点
+## 0.3.19 の変更点
 
-- Android で文字や画像をコピーし、「☰ → その他 → クリップボード → 今回だけ送る」を選びます。次に Windows 側で貼り付けます。
-- 自動送信は初期設定でオフです。オンにしても、コピー元のアプリが機密と指定した内容は自動送信されません。
-- 「プログラムを入手」で Chrome を選ぶと、インストーラーの SHA-256 が確認済みの値と照合されます。配布元の更新などで値が変わると、インストールは中止されます。
+- 内蔵画面では、Windows の画面が Surface に直接描画されます。「☰ → ディスプレイ → 内蔵画面で Surface 描画を使う」をオフにすると、従来の方式に戻せます。
+- Surface の作成や描画に失敗した場合は、従来の方式に自動で切り替わります。
+- OpenGL で色や位置が崩れる問題と、Direct3D 9 でシェーダーの読み込み順によって描画結果が変わる問題を修正しました。
 
 ## 使い方
 
@@ -31,7 +31,7 @@ Android スマホ・タブレットで Windows アプリを使うための実行
 
 **動作条件**　Android 10 以降の ARM64 端末、4 KB のメモリページ、約 14 GB の空き容量、Windows 11 のライセンスが必要です。16 KB ページの端末では Windows を起動できません。
 
-1. [0.3.18 のリリース](https://github.com/linerpanty/PadDesk/releases/tag/v0.3.18)の案内に沿って **PadDesk.apk** をダウンロードします。
+1. [0.3.19 のリリース](https://github.com/linerpanty/PadDesk/releases/tag/v0.3.19)の案内に沿って **PadDesk.apk** をダウンロードします。
 2. 初回は Windows の言語を選び、ライセンス条項を確認して「ダウンロードしてインストール」をタップします。Microsoft から Windows イメージ（約 6.4 GB）がダウンロードされます。APK に Windows は含まれません。
 3. PadDesk を更新する場合は、作業を保存し、アプリを終了してから APK を開き、「更新」を選びます。**アンインストールすると、アプリ内のファイルと Windows 環境が削除されます。**
 

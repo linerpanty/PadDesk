@@ -8,7 +8,12 @@
 #include <string.h>
 
 #define NEEDS(X) X(GENBUFFERS, GenBuffers) X(BINDBUFFER, BindBuffer) X(BUFFERDATA, BufferData) X(PRIMITIVERESTARTINDEX, PrimitiveRestartIndex) \
-    X(DRAWELEMENTSBASEVERTEX, DrawElementsBaseVertex)
+    X(DRAWELEMENTSBASEVERTEX, DrawElementsBaseVertex) \
+    X(GENQUERIES, GenQueries) X(BEGINQUERY, BeginQuery) X(ENDQUERY, EndQuery) X(GETQUERYOBJECTUIV, GetQueryObjectuiv) X(DELETEQUERIES, DeleteQueries) \
+    X(CREATESHADER, CreateShader) X(SHADERSOURCE, ShaderSource) X(COMPILESHADER, CompileShader) X(CREATEPROGRAM, CreateProgram) \
+    X(ATTACHSHADER, AttachShader) X(LINKPROGRAM, LinkProgram) X(USEPROGRAM, UseProgram) X(VERTEXATTRIBPOINTER, VertexAttribPointer) \
+    X(ENABLEVERTEXATTRIBARRAY, EnableVertexAttribArray) X(DISABLEVERTEXATTRIBARRAY, DisableVertexAttribArray) \
+    X(DELETEPROGRAM, DeleteProgram) X(DELETESHADER, DeleteShader)
 #define X(a, b) PFNGL##a##PROC gl##b;
 NEEDS(X)
 #undef X
@@ -31,6 +36,43 @@ static void part(float r, float g, float b, int x, int y, int w, int h) {
     glScissor(x, y, w, h), glClearColor(r, g, b, 1), glClear(GL_COLOR_BUFFER_BIT);
 }
 static void black() { glClearColor(0, 0, 0, 1), glClear(GL_COLOR_BUFFER_BIT); }
+
+// Warm up a 1 MiB stream, then bind two arrays whose last vertex ends exactly there.
+static void streaming() {
+    const char* vs = "#version 330\nlayout(location=0) in vec4 p; layout(location=1) in vec4 c; out vec4 v; void main(){gl_Position=p;v=c;}";
+    const char* fs = "#version 330\nin vec4 v; out vec4 result; void main(){result=v;}";
+    GLuint a = glCreateShader(GL_VERTEX_SHADER), b = glCreateShader(GL_FRAGMENT_SHADER), program = glCreateProgram();
+    glShaderSource(a, 1, &vs, nullptr), glCompileShader(a);
+    glShaderSource(b, 1, &fs, nullptr), glCompileShader(b);
+    glAttachShader(program, a), glAttachShader(program, b), glLinkProgram(program), glUseProgram(program);
+    static float pos[65536][4], color[65536][4];
+    const float tri[3][4] = {{-1, -1, 0, 1}, {3, -1, 0, 1}, {-1, 3, 0, 1}};
+    memcpy(pos, tri, sizeof tri), memcpy(pos + 65533, tri, sizeof tri);
+    for (auto& c : color) c[1] = c[3] = 1;
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, pos), glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 0, color), glEnableVertexAttribArray(1);
+    black(), glDrawArrays(GL_TRIANGLES, 0, 3), look("warm stream", 50, 40);
+    black(), glDrawArrays(GL_TRIANGLES, 65533, 3), look("two arrays at boundary", 50, 40);
+
+    GLuint q;
+    glGenQueries(1, &q);
+    for (int i = 0; i < 3; ++i) {
+        glBeginQuery(GL_ANY_SAMPLES_PASSED, q);
+        if (i == 1) glDrawArrays(GL_TRIANGLES, 0, 3);
+        glColorMask(GL_TRUE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        if (i == 2) glDrawArrays(GL_TRIANGLES, 0, 3);
+        glEndQuery(GL_ANY_SAMPLES_PASSED);
+        GLuint result = 42;
+        glGetQueryObjectuiv(q, GL_QUERY_RESULT, &result);
+        printf("masked clear, %s: %u\n", i == 0 ? "no draw" : i == 1 ? "draw before" : "draw after", result);
+    }
+    glDeleteQueries(1, &q);
+    glDisableVertexAttribArray(0), glDisableVertexAttribArray(1);
+    glUseProgram(0), glDeleteProgram(program), glDeleteShader(a), glDeleteShader(b);
+    printf("streaming: %x\n", glGetError());
+}
 
 // The window has 100 x 80 pixels.
 static void clears() {
@@ -162,7 +204,7 @@ int main() {
     int size[4];
     glGetIntegerv(GL_VIEWPORT, size);
     printf("viewport: %d %d %d %d\n", size[0], size[1], size[2], size[3]);
-    clears(), reads(), draws();
+    streaming(), clears(), reads(), draws();
     printf("end: %x\n", glGetError());
     wglMakeCurrent(nullptr, nullptr), wglDeleteContext(r);
 }

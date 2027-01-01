@@ -1,4 +1,10 @@
 viewport: 0 0 100 80
+warm stream: 00ff00ff
+two arrays at boundary: 00ff00ff
+masked clear, no draw: 0
+masked clear, draw before: 1
+masked clear, draw after: 1
+streaming: 0
 yellow: ffff00ff
 without green, which stays: 00ffffff
 nothing of it: 00ffffff

@@ -222,8 +222,7 @@ struct Layout9 { const Shader9* shader; u32 divider[16]; u32 id; u8 kinds[16]; u
 struct Decl9 {
     std::vector<D3DVERTEXELEMENT9> elements;
     bool transformed = false;
-    std::vector<sm9::Passed> passed;     // of vertices in window coordinates
-    std::map<std::pair<u32, u32>, u32> shaders;  // for those, by what the pixel shader reads and which coordinates each stage has
+    std::map<std::pair<std::pair<u32, u32>, sm9::Links>, u32> shaders;  // transformed vertices: registers, coordinates and semantics
     std::vector<Layout9> layouts;
 };
 struct Query9 { u32 id, kind, serial; Slice result; bool ended; };
@@ -738,9 +737,6 @@ HRESULT WINAPI create_decl(HANDLE, DeclArgs* a, const D3DVERTEXELEMENT9* e) {
         d->elements.push_back(e[i]);
         if (e[i].Usage == D3DDECLUSAGE_POSITIONT) d->transformed = true;
     }
-    if (d->transformed)
-        for (size_t i = 0; i < d->elements.size() && i < 16; ++i)
-            if (const u32 to = sm9::link(d->elements[i].Usage, d->elements[i].UsageIndex); to != sm9::kNoLink) d->passed.push_back({u8(i), u8(to), element_of(d->elements[i].Type).kind});
     a->decl = d;
     return S_OK;
 }
@@ -1166,7 +1162,7 @@ const Layout9* layout_of(Use& u) {
         if (divider[v.Stream]) l.instanced |= 1u << v.Stream;
     };
     if (!s) {
-        for (auto& p : x.passed) add(x.elements[p.reg], p.reg);
+        for (u32 i = 0; i < x.elements.size() && i < 16; ++i) add(x.elements[i], i);
     } else {
         for (auto& i : s->s.inputs)
             for (auto& v : x.elements)
@@ -1227,10 +1223,14 @@ bool prepare(Use& u, u32 type, const Layout9*& layout) {
             // Any stage's coordinates can be any of the vertices'.
             u32 sets = 0;
             for (u32 i = 0; i < 8; ++i) sets |= (d.stage[i][TCoordinates] & 7) << i * 4;
-            auto [v, fresh] = d.decl->shaders.try_emplace({linked, sets});
+            auto [v, fresh] = d.decl->shaders.try_emplace({{linked, sets}, ps->s.links});
             if (fresh) {
                 std::vector<sm9::Passed> in;
-                for (auto& p : d.decl->passed) {
+                for (u32 reg = 0; reg < d.decl->elements.size() && reg < 16; ++reg) {
+                    const auto& e = d.decl->elements[reg];
+                    const u32 to = ps->s.links.find(e.Usage, e.UsageIndex);
+                    if (to == sm9::kNoLink) continue;
+                    const sm9::Passed p{u8(reg), u8(to), element_of(e.Type).kind};
                     if (p.to < sm9::kTexCoord || p.to >= sm9::kTexCoord + 8) in.push_back(p);
                     for (u32 i = 0; i < 8; ++i)
                         if (p.to == sm9::kTexCoord + (sets >> i * 4 & 7)) in.push_back({p.reg, u8(sm9::kTexCoord + i), p.kind});
@@ -1239,8 +1239,8 @@ bool prepare(Use& u, u32 type, const Layout9*& layout) {
             }
             set_shader(u, VS, v->second);
         } else {
-            sm9::VertexKey q;
-            memset(static_cast<void*>(&q), 0, sizeof q);
+            sm9::VertexKey q{};
+            q.links = ps->s.links;
             q.want = linked, q.planes = planes;
             memcpy(q.kinds, layout->kinds, sizeof q.kinds);
             auto [v, fresh] = d.vs->vertex.try_emplace(q);
