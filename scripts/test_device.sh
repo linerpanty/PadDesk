@@ -210,6 +210,7 @@ if command -v zig >/dev/null; then
     guest barscale -luser32 -lgdi32
     guest startscale -luser32
     guest monitorof -luser32
+    guest popupplace -luser32
     guest fullmode -luser32
     guest sixteen -ld3d11 -ldxgi -luser32 -lgdi32
     guest dying
