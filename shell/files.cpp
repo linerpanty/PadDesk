@@ -432,7 +432,7 @@ int serve_open_with() {
 std::wstring type_name(const wchar_t *ext) {
     wchar_t text[MAX_PATH] = L"";
     DWORD n = MAX_PATH;
-    return AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_FRIENDLYDOCNAME, ext, nullptr, text, &n) == S_OK ? text : L"";
+    return AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_FRIENDLYDOCNAME, ext, nullptr, text, &n) == S_OK && wcsncmp(text, L"PocketNT.", 9) ? text : L"";
 }
 
 // "Default programs", which the Settings app has on Windows: first the type, then the program.
