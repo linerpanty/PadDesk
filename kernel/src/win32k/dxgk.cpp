@@ -1290,7 +1290,7 @@ bool dxgk::show_palette_surface(Call& c) {
     b.width = i32(o->what.width), b.height = i32(o->what.height);
     b.dib_bits = reinterpret_cast<u64>(made.data()), b.dib_stride = b.width * 4;
     const u64 h = window_dc(w, false);
-    if (auto d = dc_get(h)) put_frame(*d, Rect{0, 0, w->client().width(), w->client().height()}, b, Rect{0, 0, b.width, b.height}, false);
+    if (auto d = dc_get(h)) put_frame(*d, Rect{0, 0, w->client().width(), w->client().height()}, b, Rect{0, 0, b.width, b.height}, false, true);
     release_dc(h);
     return true;
 }
@@ -1393,7 +1393,7 @@ NTSYS(NtGdiDdDDIPresent) {
         if (*gp<float>(p + 0x1F0) > 0 && cx > 0 && cy > 0) beside = to, to = Rect{0, 0, cx, cy};
     }
     const bool eligible = can_direct && has_win && !other_bits && beside.empty() &&
-                           !w->layered && !w->overlays && w->visible() && !wanted(w->hwnd) &&
+                           !w->layered && !w->top()->sheer && !w->overlays && w->visible() && !wanted(w->hwnd) &&
                            to.left == 0 && to.top == 0 &&
                            to.width() == w->client().width() && to.height() == w->client().height() &&
                            from.left == 0 && from.top == 0 &&
@@ -1410,14 +1410,14 @@ NTSYS(NtGdiDdDDIPresent) {
     if (beside.right > to.right || beside.bottom > to.bottom)
         for (u32 i = 0; i < 3; ++i) color = color << 8 | static_cast<u32>(std::clamp(gp<float>(p + 0x1E4)[i], 0.0f, 1.0f) * 255 + 0.5f);
     // By value: a frame that comes later is shown after this call has returned. src keeps its memory until then.
-    auto show = [src, b, hwnd = w->hwnd, to, from, beside, color, rgba = rgba || was_direct, flips = *gp<u32>(p + 0x168) == 2] {
+    auto show = [src, b, hwnd = w->hwnd, to, from, beside, color, rgba = rgba || was_direct, no_alpha = a.format == 88, flips = *gp<u32>(p + 0x168) == 2] {
         UserGuard lock;
         Window* w = window(hwnd);
         if (!w) return;  // closed meanwhile
         if (flips) ++w->flips;
         u64 h = window_dc(w, false);
         if (auto d = dc_get(h)) {
-            put_frame(*d, to, *b, from, rgba);
+            put_frame(*d, to, *b, from, rgba, flips || no_alpha);  // one that flips covers what is behind it, whatever its alpha
             if (beside.right > to.right || beside.bottom > to.bottom) {
                 fill(*d, {to.right, 0, beside.right, beside.bottom}, color);
                 fill(*d, {0, to.bottom, std::min(to.right, beside.right), beside.bottom}, color);
