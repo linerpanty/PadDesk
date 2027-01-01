@@ -101,6 +101,7 @@ if command -v zig >/dev/null; then
     guest hiddendc -lgdi32 -luser32
     guest messages -luser32
     guest messagepos -luser32
+    guest doublebyte -luser32
     guest automation -lole32 -loleaut32 -luser32
     guest ansilengths -luser32
     guest msgwait -luser32
