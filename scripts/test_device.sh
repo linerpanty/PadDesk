@@ -235,6 +235,7 @@ if command -v zig >/dev/null; then
     guest dispatchidle -luser32
     guest printwindow -ld3d11 -ldxgi -lgdi32 -luser32
     guest canceled -lntdll
+    guest fulltables -luser32
     guest canceledcalls -lrpcrt4 -luser32
     guest clrhost
     guest connections -lws2_32 -lmswsock -liphlpapi -lsetupapi -lcfgmgr32

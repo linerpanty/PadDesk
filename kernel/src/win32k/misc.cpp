@@ -216,6 +216,7 @@ NTSYS(NtUserCreateAcceleratorTable) {
     }
     u64 obj = heap_alloc(0x10);
     u64 h = handle_alloc(TYPE_ACCELTABLE, obj, w32(c).tid);
+    if (!h) return heap_free(obj), set_last_error(c, 1158), 0;
     *gp<u64>(obj) = h;
     accels()[h] = AccelTable{current_pid(), svector<Accel>(v.begin(), v.end())};
     return h;

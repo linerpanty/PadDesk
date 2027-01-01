@@ -91,8 +91,8 @@ void leave_jobs(Cell* process) {
     if (first) unref(first);
 }
 
-void drop(Cell* c, u64 bits) {
-    c->holders &= ~bits;
+void drop(Cell* c, const Slots& who) {
+    c->holders.remove(who);
     if (c->holders || c->in_flight.load()) return;
     State& s = state();
     if (c->type == ObjType::Job) {
@@ -199,17 +199,15 @@ void end_members(Job* job, u32 status, i32 but) {
 
 void lock() { state().lock.lock(); }
 void unlock() { state().lock.unlock(); }
-u64 my_slot_bit() { return g_slot < 0 ? 0 : 1ull << g_slot; }
+static Slots my_slot() { return Slots::one(g_slot); }
 
-void wake_holders(u64 slots) {
-    slots &= ~my_slot_bit();
+void wake_holders(Slots slots) {
+    slots.remove(my_slot());
     State& s = state();
-    while (slots) {
-        int i = __builtin_ctzll(slots);
-        slots &= slots - 1;
+    slots.each([&](int i) {
         s.slots[i].seq.fetch_add(1);
         futex(&s.slots[i].seq, FUTEX_WAKE, 0x7FFFFFFF);
-    }
+    });
 }
 
 void changed(Cell* c) { wake_holders(c->holders); }
@@ -220,7 +218,7 @@ static void ring(Slot& s) {
 }
 
 void mail(Cell* c) {
-    for (u64 slots = c->holders; slots; slots &= slots - 1) ring(state().slots[__builtin_ctzll(slots)]);
+    c->holders.each([](int i) { ring(state().slots[i]); });
 }
 
 void mail_self() {
@@ -246,7 +244,7 @@ void wait_mail(u32 seen, const std::chrono::steady_clock::time_point* deadline) 
 
 static void adopt(Cell* c, const std::shared_ptr<Object>& o) {
     o->cell = c;
-    c->holders |= my_slot_bit();
+    c->holders.add(my_slot());
     proxies()[c] = o;
     if (!c->name.empty()) o->name = str(c->name);
 }
@@ -386,18 +384,18 @@ void release(Cell* c) {
     // already, the cell is gone, or belongs to others by now.
     if (g_detached || it == proxies().end() || !it->second.expired()) return;
     proxies().erase(it);
-    drop(c, my_slot_bit());
+    drop(c, my_slot());
 }
 
 void thread_ended(u64 tid) {
     Guard g;
-    u64 wake = 0;
+    Slots wake;
     for (Cell* c = state().cells; c; c = c->next)
         if (c->type == ObjType::Mutant && c->owner == tid) {
             c->owner = 0;
             c->recursion = 0;
             c->abandoned = true;
-            wake |= c->holders;
+            wake.add(c->holders);
         }
     if (wake) wake_holders(wake);
 }
@@ -477,7 +475,9 @@ void detach(u32 status) {
     if (g_slot < 0) return;
     State& s = state();
     Slot& me = s.slots[g_slot];
-    u64 bit = my_slot_bit(), pid = static_cast<u64>(getpid()) * 8, wake = 0;
+    const Slots gone = my_slot();
+    const u64 pid = static_cast<u64>(getpid()) * 8;
+    Slots wake;
     me.process->exit_status = status;
     keep_usage(me.process);
     leave_jobs(me.process);
@@ -485,20 +485,21 @@ void detach(u32 status) {
     // so nothing of this process may touch the state after this.
     for (Cell *c = s.cells, *next; c; c = next) {
         next = c->next;
-        if (!(c->holders & bit)) continue;
+        if (!c->holders.has(g_slot)) continue;
         if (c->type == ObjType::Mutant && c->owner && process_of_thread(c->owner) == pid) {
             c->owner = 0;
             c->recursion = 0;
             c->abandoned = true;
         }
-        wake |= c->holders;
-        drop(c, bit);
+        wake.add(c->holders);
+        drop(c, gone);
     }
     me.process = nullptr;
     me.host_pid = 0;
     g_slot = -1;
     g_detached = true;
-    wake_holders(wake & ~bit);
+    wake.remove(gone);
+    wake_holders(wake);
 }
 
 void kill_all() {
@@ -525,7 +526,8 @@ void reap_dead() {
         Guard g;
         Slot& s = state().slots[i];
         if (s.host_pid != pid) continue;
-        u64 bit = 1ull << i, wake = 0;
+        const Slots gone = Slots::one(i);
+        Slots wake;
         if (s.process && s.process->exit_status == st::PENDING) s.process->exit_status = 0xC0000005;
         if (s.process) {
             if (!s.process->ended) s.process->ended = shown_time_100ns();
@@ -533,19 +535,27 @@ void reap_dead() {
         }
         for (Cell *c = state().cells, *next; c; c = next) {
             next = c->next;
-            if (!(c->holders & bit)) continue;
+            if (!c->holders.has(i)) continue;
             if (c->type == ObjType::Mutant && c->owner && kill(static_cast<pid_t>(c->owner / 8), 0) != 0) {
                 c->owner = 0;
                 c->recursion = 0;
                 c->abandoned = true;
             }
-            wake |= c->holders;
-            drop(c, bit);
+            wake.add(c->holders);
+            drop(c, gone);
         }
         s.process = nullptr;
         s.host_pid = 0;
-        wake_holders(wake & ~bit);
+        wake.remove(gone);
+        wake_holders(wake);
     }
+}
+
+bool room_for_process() {
+    Guard g;
+    for (auto& s : state().slots)
+        if (!s.host_pid) return true;
+    return false;
 }
 
 std::vector<Cell*> processes() {

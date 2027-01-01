@@ -162,7 +162,7 @@ struct HeapBlock {  // for the time of a call
     HeapBlock(const HeapBlock&) = delete;
 };
 
-u64 handle_alloc(u8 type, u64 obj, u32 owner_tid);  // stores the handle at obj+0
+u64 handle_alloc(u8 type, u64 obj, u32 owner_tid);  // stores the handle at obj+0. 0 if there is no room: ERROR_NO_MORE_USER_HANDLES
 u64 handle_object(u64 h, u8 type);                  // 0 if h is not a live object of that type
 void handle_free(u64 h);
 std::vector<u64> handle_objects(u8 type);           // every live one

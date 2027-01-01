@@ -119,6 +119,11 @@ Window* new_window(WndClass* k, u32 tid) {
     w->f<u32>(wnd::dpiContext) = process_dpi_context();
     *gp<Window*>(w->pwnd + kBackPointer) = w;
     w->hwnd = handle_alloc(TYPE_WINDOW, w->pwnd, tid ? tid : kCsrssThread);
+    if (!w->hwnd) {
+        heap_free(w->pwnd);
+        shm_delete(w);
+        return nullptr;
+    }
     w->f<u64>(wnd::pSelf) = w->pwnd;
     w->f<u64>(wnd::pcls) = w->cls->cls;
     w->f<u64>(wnd::lpfnWndProc) = w->cls->wndproc;
@@ -161,6 +166,7 @@ Window* popup_window(Call& c, Window* owner) {
     WndClass* k = find_class(n, 0);
     if (!k) return nullptr;
     Window* w = new_window(k, w32(c).tid);
+    if (!w) return nullptr;
     w->server_proc = true;
     w->style() = WS_POPUP | WS_CLIPSIBLINGS;
     w->exstyle() = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
@@ -611,6 +617,10 @@ NTSYS(NtUserCreateWindowEx) {
         }
     }
     Window* w = new_window(k, t.tid);
+    if (!w) {
+        set_last_error(c, 1158);  // ERROR_NO_MORE_USER_HANDLES
+        return 0;
+    }
     if (const u64 p = c.arg32(0) & 0x80000000u ? ansi_control_proc(c, *k) : 0) {
         w->f<u64>(wnd::lpfnWndProc) = p;
         w->f<u8>(wnd::state + 2) |= 8;
@@ -1435,8 +1445,18 @@ u64 call_proc_handle(Call&, u64 proc, bool ansi) {
     *gp<u64>(obj + 0x10) = proc;
     *gp<u32>(obj + 0x18) = ansi;
     u64 h = handle_alloc(TYPE_CALLPROC, obj, 0);
+    if (!h) return heap_free(obj), proc;
     proc_handles().all.push_back({current_pid(), proc, h, ansi});
     return 0xFFFF0000u | (h & 0xFFFF);
+}
+void proc_handles_gone(u32 pid) {
+    std::erase_if(proc_handles().all, [&](const ProcHandle& p) {
+        if (p.pid != pid) return false;
+        const u64 obj = handle_object(p.handle, TYPE_CALLPROC);
+        handle_free(p.handle);
+        if (obj) heap_free(obj);
+        return true;
+    });
 }
 bool unwrap_proc(u64& proc, bool& ansi) {
     UserGuard g;

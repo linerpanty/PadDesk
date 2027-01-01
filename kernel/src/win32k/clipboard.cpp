@@ -40,6 +40,7 @@ Clip& clip() { return shared_state<Clip>(SLOT_CLIPBOARD); }
 u64 mem_handle(const void* p, u64 n) {
     u64 obj = heap_alloc(16 + n);
     u64 h = handle_alloc(TYPE_CLIPDATA, obj, 0);
+    if (!h) return heap_free(obj), 0;
     *gp<u64>(obj + 8) = n;
     if (n) std::memcpy(gp<void>(obj + 16), p, n);
     return h;

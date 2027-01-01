@@ -55,7 +55,11 @@ u64 gdi_insert(std::shared_ptr<GdiObject> obj, bool stock) {
         i = t.free.back();
         t.free.pop_back();
     } else {
-        if (t.next >= kSessionCells) fatal("win32k: out of GDI handles");
+        if (t.next >= kSessionCells) {
+            static std::atomic<bool> told{false};
+            if (!told.exchange(true)) logf("[win32k] no more GDI handles for this program");
+            return 0;
+        }
         i = t.next++;
     }
     u64 c = cell(t, i);
