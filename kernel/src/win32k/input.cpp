@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <unistd.h>
 
 #include "../nt/pad.hpp"
 #include "../boot.hpp"
@@ -511,6 +512,36 @@ void packet(Window* w, char16_t ch, bool down, u64 extra = 0, Call* call = nullp
     post_input(w, k.msg, k.legacy_vk, k.legacy_lp);
 }
 
+// A phone's input method and the extra key row send a tap without any time between down and up. DirectInput's
+// unbuffered GetDeviceState can miss both, even though its raw-input thread received them. Give a foreground raw-keyboard
+// reader a few frames to sample host taps. Ordinary text fields and Windows SendInput keep their usual timing.
+void host_key(u8 vk, bool down, char16_t types = 0) {
+    static u64 pressed[256] = {};
+    static u32 serial[256] = {};
+    if (down) {
+        if (!(input_state().keys[vk] & 0x80)) pressed[vk] = now_ms();
+        ++serial[vk];
+    } else if (input_state().keys[vk] & 0x80) {
+        const Queue* front = find_queue(foreground_thread());
+        const auto& raw = input_state().raw;
+        const bool polling = front && std::any_of(raw.begin(), raw.end(), [&](const auto& r) {
+            return r.usage == 6 && r.pid == front->pid;
+        });
+        constexpr u64 kTapMs = 50;
+        const u64 elapsed = now_ms() - pressed[vk];
+        if (polling && elapsed < kTapMs) {
+            const u32 seen = serial[vk];
+            // The guest needs the user lock to consume WM_INPUT while this host input thread waits.
+            const u32 depth = user_unlock_all();
+            ::usleep(static_cast<useconds_t>((kTapMs - elapsed) * 1000));
+            user_relock(depth);
+            if (serial[vk] != seen) return;  // another display pressed this key meanwhile
+        }
+        ++serial[vk];
+    }
+    key(vk, down, false, types);
+}
+
 void character(u32 ch) {
     Window* w = keyboard_target();
     const u32 layout = thread_layout(w ? w->tid : 0);
@@ -525,16 +556,16 @@ void character(u32 ch) {
             const u8* keys = input_state().keys;
             const bool caps = vk >= 'A' && vk <= 'Z' && (keys[0x14] & 1);
             const bool shift = ((mapped & 0x100) != 0) != caps && !(keys[0x10] & 0x80);
-            if (shift) key(0xA0, true);
-            key(vk, true, false, static_cast<char16_t>(ch));
-            key(vk, false);
-            if (shift) key(0xA0, false);
+            if (shift) host_key(0xA0, true);
+            host_key(vk, true, static_cast<char16_t>(ch));
+            host_key(vk, false);
+            if (shift) host_key(0xA0, false);
             return;
         }
     }
     if (ch == 8 || ch == 9 || ch == 13 || ch == 27) {  // these are keys, and programs look for them as such
-        key(static_cast<u8>(ch), true, false, static_cast<char16_t>(ch));
-        key(static_cast<u8>(ch), false);
+        host_key(static_cast<u8>(ch), true, static_cast<char16_t>(ch));
+        host_key(static_cast<u8>(ch), false);
         return;
     }
     auto put = [&](u32 unit) {
@@ -772,7 +803,7 @@ void input_line(const std::string& line) {
             Input& in = input_state();
             in.alt_alone = in.win_alone = false;
             in.lang_pending = 0;
-        } else key(static_cast<u8>(vk), down != 0, false, static_cast<char16_t>(ch));
+        } else host_key(static_cast<u8>(vk), down != 0, static_cast<char16_t>(ch));
         break;
     }
     case 'c': {

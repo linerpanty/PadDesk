@@ -188,6 +188,7 @@ void process_gone(u32 pid) {
     for (auto& [tid, q] : queues().by_tid)
         if (q->pid == pid) threads.push_back(tid);
     for (u32 t : threads) thread_gone(t);
+    raw_gone(pid);
     classes_gone(pid);
     clipboard_gone(pid);
     menus_gone(pid);

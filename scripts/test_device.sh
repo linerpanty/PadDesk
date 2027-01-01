@@ -291,6 +291,7 @@ if command -v zig >/dev/null; then
     guest regiondc -lgdi32 -luser32
     guest scrollpaint -lgdi32 -luser32
     guest rawinput -luser32
+    guest keypoll -ldinput8 -ldxguid -luser32
     guest gamepad -lsetupapi -lcfgmgr32 -lhid -ldinput8 -ldxguid -lxinput1_4 -luser32
     guest waitable -ld3d11 -ldxgi -ldxguid -luser32
     guest pace -ld3d11 -ldxgi -ldxguid -luser32  # and for pace_gpu
@@ -338,6 +339,7 @@ for n in "${names[@]}"; do
         [ "$n" = networks ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/net.in" && adb shell ": > $PNT_DIR/rootfs/t/net.in" </dev/null
         [ "$n" = barscale ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/bar.in" && adb shell ": > $PNT_DIR/rootfs/t/bar.in" </dev/null
         [ "$n" = gamepad ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/pad.in" && adb shell ": > $PNT_DIR/rootfs/t/pad.in" </dev/null
+        [ "$n" = keypoll ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/keypoll.in" && adb shell ": > $PNT_DIR/rootfs/t/keypoll.in" </dev/null
         if [[ $n == live_dpi || $n == startscale ]]; then
             adb shell "cd $PNT_DIR && : >rootfs/t/$n.in"
             env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/$n.in"
