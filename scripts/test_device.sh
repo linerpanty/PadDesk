@@ -258,6 +258,8 @@ if command -v zig >/dev/null; then
     guest datagrams -lws2_32
     guest refused -lws2_32
     guest networks -lws2_32 -liphlpapi
+    guest online -lole32 -loleaut32 -luuid
+    guest groups -ladvapi32
     guest devices -lsetupapi -lcfgmgr32 -ladvapi32 -luser32
     guest consoleio
     guest regwatch

@@ -652,6 +652,7 @@ struct Display {
     std::atomic<u32> theme{0};     // the visual style: 1 wanted, 2 being loaded, 3 done
     std::atomic<u32> ending{0};    // the session: 1 shut down, 2 restart
     std::atomic<u32> networks{0};  // counts up when the phone has another network; a futex (nt/nsi.cpp)
+    std::atomic<u32> gateway{0};   // the way out of that network, an IPv4 address as in memory; 0: not known
     std::atomic<u32> tray_status{0};  // media volume (0..100), network type (bits 8..9), reported (bit 10)
     std::atomic<u32> battery{0};  // percentage, then present, online, charging, discharging in bits 8..11
     DisplayRequest requests[32];

@@ -27,6 +27,7 @@
 
 #include "blend.hpp"
 
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1588,7 +1589,15 @@ void take_line(const std::string& line, Client* from = nullptr) {
     }
     if (line[0] == 'j') return input_line(line);  // a controller is there before the desktop is
     if (line[0] == 'N') {
-        std::thread([network = std::strtoull(line.c_str() + 1, nullptr, 10)] { network_changed(network); }).detach();  // it waits for a service
+        // N <Android's number> [<its IPv4 gateway>]. It waits for a service.
+        char* rest = nullptr;
+        const u64 network = std::strtoull(line.c_str() + 1, &rest, 10);
+        in_addr gateway{};
+        while (*rest == ' ') ++rest;
+        std::string at(rest);
+        while (!at.empty() && static_cast<u8>(at.back()) <= ' ') at.pop_back();
+        if (inet_pton(AF_INET, at.c_str(), &gateway) != 1) gateway.s_addr = 0;
+        std::thread([network, to = gateway.s_addr] { network_changed(network, to); }).detach();
         return;
     }
     if (line[0] == 'S') {

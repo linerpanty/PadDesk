@@ -717,9 +717,9 @@ final class Link {
         send("t " + s.replace("\n", ""));
     }
 
-    /** The phone has another network now, or a VPN has come or gone. */
-    void networkChanged(long network) {
-        send("N " + network);
+    /** The phone has another network now, or a VPN has come or gone. The gateway is an IPv4 address, or empty. */
+    void networkChanged(long network, String gateway) {
+        send("N " + network + " " + gateway);
     }
 
     void trayStatus(int volume, int networkType) {

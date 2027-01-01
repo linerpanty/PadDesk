@@ -9,6 +9,7 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.media.AudioManager;
 import android.database.ContentObserver;
 import android.provider.Settings;
@@ -27,6 +28,7 @@ import android.os.Looper;
 import android.util.Log;
 import android.widget.Toast;
 
+import java.net.Inet4Address;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -271,7 +273,13 @@ final class Session {
         NetworkCapabilities caps = now == null ? null : manager.getNetworkCapabilities(now);
         networkType = now == null ? 0 : caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? 2 : 1;
         sendTrayStatus();
-        at.networkChanged(now == null ? 0 : now.getNetworkHandle());
+        LinkProperties its = now == null ? null : manager.getLinkProperties(now);
+        String gateway = "";
+        if (its != null)
+            for (RouteInfo r : its.getRoutes())
+                if (r.isDefaultRoute() && r.getGateway() instanceof Inet4Address && !r.getGateway().isAnyLocalAddress())
+                    gateway = r.getGateway().getHostAddress();
+        at.networkChanged(now == null ? 0 : now.getNetworkHandle(), gateway);
     }
 
     private final Runnable tellNetwork = this::networkIsNew;
