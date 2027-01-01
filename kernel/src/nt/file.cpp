@@ -500,6 +500,7 @@ static NTSTATUS scattered(Call& c, bool write) {
     for (u64 p = c.arg(5); left; p += 8) {
         u32 n = std::min<u32>(left, 4096);
         parts.push_back({gp<void>(*gp<u64>(p)), n});
+        if (!write) about_to_write(*gp<u64>(p), n);
         left -= n;
     }
     int64_t at = *gp<int64_t>(c.arg(7));
@@ -1320,6 +1321,7 @@ NTSYS(NtDeviceIoControlFile) {
     if (f->dev == Device::Random) {  // whatever is asked (IOCTL_KSEC_RNG and friends): random bytes
         u64 out = c.arg(8);
         u32 len = c.arg32(9);
+        about_to_write(out, len);
         for (u32 done = 0; done < len;) {
             ssize_t n = getrandom(gp<void>(out + done), len - done, 0);
             if (n <= 0) return st::UNSUCCESSFUL;
