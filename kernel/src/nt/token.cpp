@@ -707,7 +707,59 @@ NTSYS(NtAdjustPrivilegesToken) {
     return all ? st::SUCCESS : st::NOT_ALL_ASSIGNED;
 }
 
-NTSYS(NtAdjustGroupsToken) { return st::SUCCESS; }
+// NtAdjustGroupsToken(Token, ResetToDefault, NewState, BufferLength, PreviousState, ReturnLength), with TOKEN_GROUPS {count, [SID, attributes]}.
+// A service's own group, S-1-5-80-..., is in the token of its process from the start, and is enabled as the service starts. The Base
+// Filtering Engine lets nobody but the firewall's service set its rules, and looks for that group.
+NTSYS(NtAdjustGroupsToken) {
+    NTSTATUS s;
+    auto t = token_of(c, c.arg(0), s);
+    if (!t) return s;
+    constexpr u32 kMandatory = 1, kDefault = 2, kOn = 4, kDenyOnly = 0x10;
+    const u64 in = c.arg(2), prev = c.arg(4);
+    const bool reset = c.flag(1);
+    if (!reset && !in) return st::INVALID_PARAMETER;
+    auto* l = logon_of(*t);
+    std::vector<Group> all = l ? std::vector<Group>(l->groups.begin(), l->groups.end()) : account_groups(t->account), was;
+    u32 found = 0;
+    const u32 n = reset ? 0 : *gp<u32>(in);
+    for (Group& g : all) {
+        bool on = g.attributes & kOn;
+        if (reset) on = g.attributes & kDefault;
+        for (u32 i = 0; i < n; ++i) {
+            Group x;
+            if (!read_group(*gp<u64>(in + 8 + 16 * i), *gp<u32>(in + 16 + 16 * i), x)) continue;
+            if (x.authority != g.authority || x.count != g.count || std::memcmp(x.subs, g.subs, 4u * g.count) != 0) continue;
+            ++found;
+            on = x.attributes & kOn;
+        }
+        if (on == !!(g.attributes & kOn)) continue;
+        if (on && (g.attributes & kDenyOnly || (t->limited && is_admins(g)))) return 0xC00002B3;  // STATUS_CANT_ENABLE_DENY_ONLY
+        if (!on && g.attributes & kMandatory) return 0xC000005D;  // STATUS_CANT_DISABLE_MANDATORY
+        was.push_back(g);
+        g.attributes ^= kOn;
+    }
+    u32 need = 8 + 16 * std::max<u32>(1, static_cast<u32>(was.size()));
+    for (const Group& g : was) need += 8 + 4u * g.count;
+    if (c.arg(5)) *gp<u32>(c.arg(5)) = need;
+    if (prev) {
+        if (c.arg32(3) < need) return st::BUFFER_TOO_SMALL;
+        *gp<u32>(prev) = static_cast<u32>(was.size());
+        u64 sid = prev + 8 + 16 * std::max<size_t>(1, was.size());
+        for (size_t i = 0; i < was.size(); ++i) {
+            *gp<u64>(prev + 8 + 16 * i) = sid;
+            *gp<u64>(prev + 16 + 16 * i) = was[i].attributes;
+            sid += sid_of(sid, was[i]);
+        }
+    }
+    if (!was.empty()) {
+        const u32 logon = add_logon(logon_id(*t), all);
+        if (!logon) return 0xC000009A;  // STATUS_INSUFFICIENT_RESOURCES
+        t->logon = logon;
+        // Who opens the token of this process from another one gets it from there.
+        if (t == process_token() && process_ref()->cell) process_ref()->cell->token = token_state(t.get());
+    }
+    return reset || found >= n ? st::SUCCESS : st::NOT_ALL_ASSIGNED;
+}
 
 // The package that this program belongs to: the folder below WindowsApps that it is in has the package's full name,
 // Name_Version_Processor_Resource_Publisher. Empty: none.
