@@ -351,6 +351,10 @@ for n in "${names[@]}"; do
             adb shell "cd $PNT_DIR && : >rootfs/t/$n.in"
             env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/$n.in"
         fi
+        if [ "$n" = vk_chosen ]; then  # the phone's own Vulkan, as if somebody had chosen it
+            env+=" POCKETNT_VULKAN_DRIVER=$PNT_DIR/rootfs/t/vkdriver/libvulkan.so"
+            adb shell "cd $PNT_DIR/rootfs/t && rm -rf vkdriver && mkdir vkdriver && ln -s /system/lib64/libvulkan.so vkdriver/" </dev/null
+        fi
         # In a time zone of its own, so that the time test does not depend on the phone's.
         # What the kernel logs of DLLs that something looked for in vain comes and goes, with the number of its process.
         # Output goes through a pipe, so it is in the ANSI code page; the tests print ASCII.
