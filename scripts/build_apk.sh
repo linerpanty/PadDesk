@@ -108,6 +108,7 @@ for f in pntshell.exe pnt{d3d,audio,sxs,ui,gl,vk,video}{,64,32}.dll; do
   [[ -s "$ROOT/build/guest/$f" ]] || { echo "Missing guest binary: $f" >&2; exit 1; }
   cp "$ROOT/build/guest/$f" "$OUT/apk/assets/"
 done
+if ls "$OUT"/apk/assets/*.dll >/dev/null 2>&1; then python3 -B "$ROOT/scripts/check_files.py" "$OUT"/apk/assets/*.{dll,exe}; fi
 cp "$ROOT/driver/vulkan/pntvk.json" "$OUT/apk/assets/"
 python3 -B - "$ROOT" "$OUT/apk" <<'PYNOTICES'
 from pathlib import Path
