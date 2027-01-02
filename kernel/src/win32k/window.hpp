@@ -394,6 +394,8 @@ void damage(Window* w);  // the whole top-level window
 // What DirectComposition shows on top of w and the windows in it, within r of the screen; `to` has the pixel at left, top in its corner.
 void lay_over(Window* w, const Rect& r, u32* to, i32 pitch, i32 left, i32 top);
 // Where a window can draw: its rectangle or client area, less what covers it.
+std::vector<Rect> window_extent(Window* w);  // on the screen: all of it, or what its shape leaves
+bool in_window(Window* w, i32 x, i32 y);     // whether that point of the screen belongs to it, by its shape too
 std::vector<Rect> visible_region(Window* w, bool whole, bool clip_children, bool clip_siblings = true);
 
 // ---- DCs (dc.cpp) -------------------------------------------------------------------------
@@ -429,7 +431,10 @@ void post_quit(Call& c, i32 code);
 
 // A window procedure for callers of the other kind, ANSI or Unicode; and back.
 u64 call_proc_handle(Call& c, u64 proc, bool ansi);
+void proc_handles_gone(u32 pid);
 bool unwrap_proc(u64& proc, bool& ansi);
+u64 ansi_control_proc(Call& c, const WndClass& k);
+u64 control_proc_of_other_kind(Call& c, u64 proc, bool ansi);
 // Calls a window procedure of the calling process.
 u64 call_client_proc(Call& c, Window* w, u64 proc, bool ansi, u32 msg, u64 wp, u64 lp);
 u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi = false);

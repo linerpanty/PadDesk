@@ -12,8 +12,9 @@ HICON icon(int i);
 const wchar_t *tip(int i);
 void mouse(int i, UINT msg, POINT at);  // passes a click on
 bool overflow_shown();
-void toggle_overflow(int middle);  // the icons behind the arrow, above this place on the taskbar
+void toggle_overflow();  // the icons behind the arrow, above it
 int unread();
 void refresh_list();
 void toggle_list();  // the notifications there were
+void fit();          // all of these to the screen and the colours as they are now
 }

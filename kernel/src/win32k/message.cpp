@@ -84,7 +84,7 @@ u32 queue_bits(Queue& q) {
     u64 t = now_ms();
     for (auto& tm : q.timers)
         if (tm.due <= t) b |= QS_TIMER;
-    if ((q.track_flags & 1) && q.hover_due && t >= q.hover_due) b |= QS_TIMER;
+    if ((q.track_flags & 1) && t >= q.hover_due) b |= QS_TIMER;
     return b;
 }
 
@@ -95,7 +95,7 @@ u32 fresh_bits(Queue& q) {
     const u64 t = now_ms();
     for (auto& tm : q.timers)
         if (tm.due <= t && tm.due > q.timers_seen) b |= QS_TIMER;
-    if ((q.track_flags & 1) && q.hover_due && t >= q.hover_due) b |= QS_TIMER;
+    if ((q.track_flags & 1) && t >= q.hover_due) b |= QS_TIMER;
     return b;
 }
 void looked_at(Queue& q, u32 bits) {
@@ -150,6 +150,7 @@ void process_gone(u32 pid) {
     menus_gone(pid);
     cursors_gone(pid);
     accels_gone(pid);
+    proc_handles_gone(pid);
     mode_gone(pid);
 }
 
@@ -314,6 +315,20 @@ u64 call_client_proc(Call& c, Window* w, u64 proc, bool ansi, u32 msg, u64 wp, u
     return r;
 }
 
+// WM_COPYGLOBALDATA: when a program posts WM_DROPFILES to a window of another one, user32 sends this first, and posts what comes back: memory
+// of the receiver with the same content, which DragFinish there frees. user32 makes it; the window itself does not see the message.
+static u64 copy_global(Call& c, u64 size, u64 data) {
+    const struct {
+        u32 size, captured;
+        u64 count, pad[3];
+        u64 bytes, data;
+    } in{sizeof in, 0, 0, {}, size, data};
+    std::vector<u8> out;
+    u64 handle = 0;
+    if (nt_success(user_callback(c, CB_fnCOPYGLOBALDATA, &in, sizeof in, &out)) && out.size() >= 8) std::memcpy(&handle, out.data(), 8);
+    return handle;
+}
+
 bool receive_sent(Call& c, Queue& q) {
     bool any = false;
     q.looked = now_ms();
@@ -333,7 +348,7 @@ bool receive_sent(Call& c, Queue& q) {
         case Sent::Callback:
             if (w) {
                 any = true;
-                u64 r = call_proc(c, w, s->msg, s->wp, s->lp);
+                u64 r = s->msg == 0x49 && in_session(s->lp) ? copy_global(c, s->wp, s->lp) : call_proc(c, w, s->msg, s->wp, s->lp);
                 s = q.handling[depth];  // ReplyMessage puts another one here
                 s->result = r;
             }
@@ -406,6 +421,10 @@ struct Marshal {
         case 0x143: case 0x14A: case 0x14C: case 0x14D: case 0x158:  // CB_ADDSTRING ...
         case 0x180: case 0x181: case 0x18C: case 0x18F: case 0x1A2:  // LB_ADDSTRING ...
             text();
+            break;
+        case 0x49:                                    // WM_COPYGLOBALDATA
+            shm = heap_alloc(wp = std::min<u64>(wp, 16 << 20));
+            std::memcpy(gp<void>(shm), gp<void>(lp), wp);
             break;
         case 0x0D:                                    // WM_GETTEXT
             back = static_cast<u32>(std::min<u64>(wp, 0x10000) * 2);
@@ -548,6 +567,7 @@ static void watch_notify(Window* w, u32 msg, u64 lp) {
 u64 send_message(Call& c, Window* w, u32 msg, u64 wp, u64 lp, u32 timeout_ms, bool* ok, bool unless_hung) {
     if (ok) *ok = false;
     if (!w || w->dead) return 0;
+    if (msg == 0x49 && wp > 16 << 20) return 0;  // more than shared memory should have to take
     if (msg == 0x4A /*WM_COPYDATA*/ && on_desktop()) watch_tray(w, msg, lp), watch_notify(w, msg, lp);
     u32 me = self(c);
     if (w->tid == me || w->tid == 0) {
@@ -780,11 +800,14 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
             w = behind;
         }
         if (m.still) check_leave(m.x, m.y, w);
-        // The frame is drawn here, not by the program: its buttons work even where the theme's own layout
-        // of them says caption. Where the client area covers the frame, the program decides.
+        // The frame is drawn here, not by the program: its buttons are where they are seen, whichever part of the caption the window
+        // says it is. Windows' theme says narrower ones than are drawn. Where the client area covers the frame, the program decides.
         const Rect& cr = w->client();
         bool in_client = m.x >= cr.left && m.x < cr.right && m.y >= cr.top && m.y < cr.bottom;
         bool ours = false;
+        const Rect& wr = w->rect();
+        const i32 side = frame_width(w);
+        if (!in_client && (hit == 8 || hit == 9 || hit == 20) && m.x >= wr.left + side && m.x < wr.right - side) hit = 2;
         if (hit == 2 && (w->glass || !in_client))
             for (u32 b : {20u, 9u, 8u}) {
                 Rect r = button_rect(w, b);
@@ -963,9 +986,8 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
         }
     }
     u64 t = now_ms();
-    if ((q.track_flags & 1) && q.hover_due && t >= q.hover_due) {
+    if ((q.track_flags & 1) && t >= q.hover_due) {
         q.track_flags &= ~1u;
-        q.hover_due = 0;
         if (Window* w = window(q.track_hwnd)) {
             i32 x, y;
             cursor_pos(x, y);
@@ -994,7 +1016,7 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
 
 // How long until the next timer runs out, of those that did not before `after`.
 static u64 timer_wait(Queue& q, u64 max_ms, u64 after = 0) {
-    u64 t = now_ms(), due = q.hover_due ? q.hover_due : ~0ull;
+    u64 t = now_ms(), due = (q.track_flags & 1) ? q.hover_due : ~0ull;
     for (auto& tm : q.timers)
         if (tm.due > after) due = std::min(due, tm.due);
     if (due == ~0ull) return max_ms;
@@ -1438,6 +1460,9 @@ void set_focus(Call& c, Window* w) {
 }
 
 void deactivate(Call& c, Queue& q, u64 by) {
+    // A thread that was busy may have come back to the front before it hears of this. Its window has been told of that already, and would
+    // take this for the newer state.
+    if (foreground_thread() == q.tid) return;
     u64 old = q.active;
     if (Window* o = window(old)) {
         send_message(c, o, 0x86 /*WM_NCACTIVATE*/, 0, by);
@@ -1601,7 +1626,7 @@ NTSYS(NtUserTrackMouseEvent) {
     q.track_flags = fl & 0x13;
     q.hover_time = *gp<u32>(p + 0x10);
     if (!q.hover_time || q.hover_time == 0xFFFFFFFF) q.hover_time = 400;
-    q.hover_due = (fl & 1) ? now_ms() + q.hover_time : 0;
+    q.hover_due = now_ms() + q.hover_time;
     return 1;
 }
 

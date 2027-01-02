@@ -61,7 +61,9 @@ static int g_unread;
 
 static HWND g_toast, g_list, g_overflow;
 static bool g_list_shown, g_overflow_shown;
-static int g_step, g_shown_ms;
+static int g_shown_ms;
+static ULONGLONG g_toast_opened;
+static bool g_toast_there, g_toast_sliding;  // drawn at its place; the timer is the fast one
 static constexpr UINT_PTR kTick = 1;
 
 static std::vector<int> visible() {
@@ -111,6 +113,12 @@ static void draw_note(Canvas &c, const Note &n, const RECT &r) {
     c.text(n.text.c_str(), {r.left + px(52), r.top + px(40), r.right - px(12), r.bottom - px(8)}, ui::kFaint, ui::font(12), DT_WORDBREAK);
 }
 
+// How far a notification still is from its place, in steps: by the time, not by the ticks, so that it does not stop half way while the taskbar has other work.
+static constexpr int kToastSteps = 4, kToastStep = 15;
+static int toast_step() {
+    return std::max(0, kToastSteps - static_cast<int>(std::min<ULONGLONG>((GetTickCount64() - g_toast_opened) / kToastStep, kToastSteps)));
+}
+
 static void draw_toast() {
     if (g_notes.empty()) return;
     const Note &n = g_notes.back();
@@ -122,7 +130,9 @@ static void draw_toast() {
     draw_note(c, n, {0, 0, w, h});
     c.symbol(0xE711, {w - px(36), px(8), w - px(8), px(36)}, ui::kFaint, 10);
     c.panel(px(8), ui::kBorder);
-    c.show(g_toast, work.right - px(12) - w + g_step * px(24), work.bottom - px(12) - h, 255 - g_step * 50);
+    const int step = toast_step();
+    c.show(g_toast, work.right - px(12) - w + step * px(24), work.bottom - px(12) - h, 255 - step * 50);
+    g_toast_there = !step;
 }
 
 static void end_toast() {
@@ -139,10 +149,11 @@ static void dismiss(const Icon &i) {
 static LRESULT CALLBACK toast_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_TIMER:
-            if (g_step > 0) {  // it comes in from the side
-                g_step--;
-                draw_toast();
-                if (!g_step) SetTimer(w, kTick, 250, nullptr);
+            if (!g_toast_there) draw_toast();  // it comes in from the side
+            if (!g_toast_there) return 0;
+            if (g_toast_sliding) {
+                g_toast_sliding = false;
+                SetTimer(w, kTick, 250, nullptr);
             } else if ((g_shown_ms += 250) >= 6000) {
                 end_toast();
                 if (!g_notes.empty()) tell_about(g_notes.back(), NIN_BALLOONTIMEOUT);
@@ -184,11 +195,12 @@ static void notify(const Icon &i, const wchar_t *title, const wchar_t *text, DWO
     g_notes.push_back(n);
     if (g_list_shown) return refresh_list();  // already in view
     g_unread = std::min(g_unread + 1, static_cast<int>(g_notes.size()));
-    g_step = 4;
+    g_toast_opened = GetTickCount64();
+    g_toast_sliding = true;
     g_shown_ms = 0;
     draw_toast();
     ShowWindow(g_toast, SW_SHOWNOACTIVATE);
-    SetTimer(g_toast, kTick, 15, nullptr);
+    SetTimer(g_toast, kTick, kToastStep, nullptr);
     tell(i, NIN_BALLOONSHOW, {0, 0});
     taskbar::changed();
 }
@@ -329,9 +341,9 @@ int unread() { return g_unread; }
 // ---- the icons behind the arrow -----------------------------------------------------------------
 
 static OverflowGrid g_grid;
-static int g_middle;      // where the arrow is
 static int g_hover = -1;  // among all icons
 static bool g_clicked;    // as on the taskbar: no tip then
+static DWORD g_clicked_at;
 
 bool overflow_shown() { return g_overflow_shown; }
 
@@ -370,7 +382,7 @@ static void draw_overflow() {
     }
     c.panel(px(8), ui::kBorder);
     const int left = work.left + g_grid.inset, right = std::max<int>(left, work.right - g_grid.inset - w);
-    c.show(g_overflow, std::clamp(g_middle - w / 2, left, right), work.bottom - g_grid.inset - h);
+    c.show(g_overflow, std::clamp(taskbar::arrow() - w / 2, left, right), work.bottom - g_grid.inset - h);
 }
 
 static void turn_page(int delta) {
@@ -400,6 +412,7 @@ static LRESULT CALLBACK overflow_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_RBUTTONDOWN:
             taskbar::hide_tip();
             g_clicked = true;
+            g_clicked_at = GetMessagePos();
             [[fallthrough]];
         case WM_LBUTTONUP:
         case WM_RBUTTONUP: {
@@ -418,7 +431,7 @@ static LRESULT CALLBACK overflow_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             mouse(at, msg, Canvas::on_screen(w, p));
             if (at != g_hover) {
                 g_hover = at;
-                g_clicked = false;
+                if (GetMessagePos() != g_clicked_at) g_clicked = false;
                 taskbar::hide_tip();
                 draw_overflow();
                 TRACKMOUSEEVENT t{sizeof t, TME_LEAVE | TME_HOVER, w, 500};
@@ -435,6 +448,7 @@ static LRESULT CALLBACK overflow_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_MOUSELEAVE:
             g_hover = -1;
+            if (GetMessagePos() != g_clicked_at) g_clicked = false;
             taskbar::hide_tip();
             if (g_overflow_shown) draw_overflow();
             return 0;
@@ -443,11 +457,10 @@ static LRESULT CALLBACK overflow_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(w, msg, wp, lp);
 }
 
-void toggle_overflow(int middle) {
+void toggle_overflow() {
     if (g_overflow_shown) return hide_overflow();
     g_overflow_shown = true;
     g_grid.page = 0;
-    g_middle = Canvas::from_right ? GetSystemMetrics(SM_CXSCREEN) - middle : middle;
     draw_overflow();
     if (!g_overflow_shown) return;
     ShowWindow(g_overflow, SW_SHOW);
@@ -588,6 +601,17 @@ void mouse(int n, UINT msg, POINT at) {
         if (msg == WM_LBUTTONUP) tell(i, NIN_SELECT, at);
         if (msg == WM_RBUTTONUP) tell(i, WM_CONTEXTMENU, at);
     }
+}
+
+void fit() {
+    if (IsWindowVisible(g_toast)) draw_toast();
+    refresh_list();
+    if (!g_overflow_shown) return;
+    g_hover = -1;  // another icon may be under the resting pointer, on another page
+    g_clicked = true;
+    g_clicked_at = GetMessagePos();
+    taskbar::hide_tip();
+    draw_overflow();  // or closes it, where the taskbar has room for all icons now
 }
 
 void init() {

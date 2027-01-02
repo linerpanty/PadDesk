@@ -119,6 +119,11 @@ Window* new_window(WndClass* k, u32 tid) {
     w->f<u32>(wnd::dpiContext) = process_dpi_context();
     *gp<Window*>(w->pwnd + kBackPointer) = w;
     w->hwnd = handle_alloc(TYPE_WINDOW, w->pwnd, tid ? tid : kCsrssThread);
+    if (!w->hwnd) {
+        heap_free(w->pwnd);
+        shm_delete(w);
+        return nullptr;
+    }
     w->f<u64>(wnd::pSelf) = w->pwnd;
     w->f<u64>(wnd::pcls) = w->cls->cls;
     w->f<u64>(wnd::lpfnWndProc) = w->cls->wndproc;
@@ -161,6 +166,7 @@ Window* popup_window(Call& c, Window* owner) {
     WndClass* k = find_class(n, 0);
     if (!k) return nullptr;
     Window* w = new_window(k, w32(c).tid);
+    if (!w) return nullptr;
     w->server_proc = true;
     w->style() = WS_POPUP | WS_CLIPSIBLINGS;
     w->exstyle() = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
@@ -533,6 +539,14 @@ Rect beside_maximized(Window* w, int side) {
                 : Rect{0, std::max(r.top, 0), work.left, std::min(r.bottom, work.bottom)};
 }
 
+bool in_window(Window* w, i32 x, i32 y) {
+    auto inside = [&](const Rect& r) { return x >= r.left && y >= r.top && x < r.right && y < r.bottom; };
+    if (!inside(w->rect())) return false;
+    bool in = !w->has_shape;
+    for (const Rect& r : w->shape) in = in || inside(offset(r, w->rect().left, w->rect().top));
+    return in;
+}
+
 Window* window_from_point(i32 x, i32 y, bool all) {
     auto inside = [&](const Rect& r) { return x >= r.left && y >= r.top && x < r.right && y < r.bottom; };
     Window* found = nullptr;
@@ -545,11 +559,7 @@ Window* window_from_point(i32 x, i32 y, bool all) {
             if (level == desktop() && !in_front_view(k)) continue;
             if (!all && level != desktop() && (k->style() & WS_DISABLED)) continue;
             if ((k->exstyle() & 0x80020) == 0x80020) continue;  // layered and transparent: mouse goes through
-            if (k->has_shape) {
-                bool in = false;
-                for (const Rect& r : k->shape) in = in || inside(offset(r, k->rect().left, k->rect().top));
-                if (!in) continue;
-            }
+            if (k->has_shape && !in_window(k, x, y)) continue;
             hit = k;
             break;
         }
@@ -607,7 +617,16 @@ NTSYS(NtUserCreateWindowEx) {
         }
     }
     Window* w = new_window(k, t.tid);
+    if (!w) {
+        set_last_error(c, 1158);  // ERROR_NO_MORE_USER_HANDLES
+        return 0;
+    }
+    if (const u64 p = c.arg32(0) & 0x80000000u ? ansi_control_proc(c, *k) : 0) {
+        w->f<u64>(wnd::lpfnWndProc) = p;
+        w->f<u8>(wnd::state + 2) |= 8;
+    }
     w->f<u64>(wnd::actctx) = c.arg(16);  // the one that is active now
+    if (c.arg32(0) & 0x80000000u) w->f<u8>(wnd::state + 3) |= 0x20;
     // Overlapped windows always have a caption; captioned windows clip their siblings.
     if (!(style & (WS_CHILD | WS_POPUP))) style |= WS_CAPTION | WS_CLIPSIBLINGS;
     if ((style & WS_CAPTION) == WS_CAPTION || (style & WS_THICKFRAME) || (exstyle & WS_EX_DLGMODALFRAME))
@@ -1426,8 +1445,18 @@ u64 call_proc_handle(Call&, u64 proc, bool ansi) {
     *gp<u64>(obj + 0x10) = proc;
     *gp<u32>(obj + 0x18) = ansi;
     u64 h = handle_alloc(TYPE_CALLPROC, obj, 0);
+    if (!h) return heap_free(obj), proc;
     proc_handles().all.push_back({current_pid(), proc, h, ansi});
     return 0xFFFF0000u | (h & 0xFFFF);
+}
+void proc_handles_gone(u32 pid) {
+    std::erase_if(proc_handles().all, [&](const ProcHandle& p) {
+        if (p.pid != pid) return false;
+        const u64 obj = handle_object(p.handle, TYPE_CALLPROC);
+        handle_free(p.handle);
+        if (obj) heap_free(obj);
+        return true;
+    });
 }
 bool unwrap_proc(u64& proc, bool& ansi) {
     UserGuard g;
@@ -1439,7 +1468,11 @@ bool unwrap_proc(u64& proc, bool& ansi) {
 }
 
 // NtUserGetCPD(hwnd, flags, proc) -> handle: flags 1 the procedure is Unicode, 2 it is ANSI
-NTSYS(NtUserGetCPD) { return call_proc_handle(c, c.arg(2), (c.arg32(1) & 2) != 0); }
+NTSYS(NtUserGetCPD) {
+    const bool ansi = (c.arg32(1) & 2) != 0;
+    const u64 other = control_proc_of_other_kind(c, c.arg(2), ansi);
+    return other ? other : call_proc_handle(c, c.arg(2), ansi);
+}
 
 // NtUserSetWindowLongPtr / NtUserSetWindowLong(hwnd, index, value, bAnsi) -> old value
 
@@ -1483,7 +1516,10 @@ static u64 set_window_long(Call& c, Window* w, i32 index, u64 v, bool ptr, bool 
         old = w->f<u64>(wnd::lpfnWndProc);
         u8& st = w->f<u8>(wnd::state + 2);
         bool was_ansi = (st & 8) != 0;
-        if (was_ansi != ansi && !w->server_proc) old = call_proc_handle(c, old, was_ansi);
+        if (was_ansi != ansi && !w->server_proc) {
+            const u64 other = control_proc_of_other_kind(c, old, was_ansi);
+            old = other ? other : call_proc_handle(c, old, was_ansi);
+        }
         unwrap_proc(v, ansi);
         w->f<u64>(wnd::lpfnWndProc) = v;
         st = static_cast<u8>((st & ~0x0C) | (ansi ? 8 : 0));  // a client procedure

@@ -280,6 +280,7 @@ static NTSTATUS parse_headers(int fd, const u8* hdr, ssize_t n, ImageInfo& out, 
         out.sections.push_back(s);
     }
     out.wide = wide;
+    if (u32 flags = 0; dir(14) && read_rva(fd, out, dir(14) + 16, &flags, 4)) out.il_alone = flags & 1;  // COMIMAGE_FLAGS_ILONLY
     if (!wide) {
         // Only .NET code that is not for 32-bit processes alone: COMIMAGE_FLAGS_ILONLY 1, 32BITREQUIRED 2,
         // which together with 32BITPREFERRED 0x20000 holds for programs, not for libraries.
@@ -647,7 +648,9 @@ NTSTATUS map_shared_image(const std::shared_ptr<Section>& sec, int fd, u64 made_
                      : as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READONLY, fd, 0, false, sec, 0, 0, behind);
     if (!nt_success(s)) {
         if (base) return s;
-        if (!img.reloc_rva && !(img.dll_characteristics & 0x40)) return st::CONFLICTING_ADDRESSES;
+        // What cannot be relocated can be nowhere else, but for .NET code alone, which has nothing to relocate: the runtime of
+        // .NET 2.0 for x64 maps its mscorlib.dll, which is such a file, a second time while the first is there.
+        if (!img.reloc_rva && !(img.dll_characteristics & 0x40) && !img.il_alone) return st::CONFLICTING_ADDRESSES;
         at = 0;
         s = as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READONLY, fd, 0, false, sec, below, 0, behind);
         if (!nt_success(s)) return s;
@@ -779,7 +782,7 @@ static NTSTATUS map_image_impl(const std::shared_ptr<Section>& sec, u64& base, u
                      : as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, 0, 0, behind);
     if (!nt_success(s)) {
         if (base) return s;  // caller asked for a fixed address
-        if (!img.reloc_rva && !(img.dll_characteristics & 0x40)) return st::CONFLICTING_ADDRESSES;
+        if (!img.reloc_rva && !(img.dll_characteristics & 0x40) && !img.il_alone) return st::CONFLICTING_ADDRESSES;
         at = 0;
         s = as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, img.x86() ? 0x7FFFFFFF : img.wide ? below : 0xFFFFFFFF, 0, behind);
         if (!nt_success(s)) return s;

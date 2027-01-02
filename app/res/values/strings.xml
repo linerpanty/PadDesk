@@ -196,6 +196,7 @@
     <string name="lost_title">Windows stopped</string>
     <string name="lost_about">The session ended unexpectedly. A report has the details.</string>
     <string name="lost_killed">Android stopped Windows to free up memory or because too many processes were running. Try closing other apps and running fewer programs at once. If this happens often, turn on \"Disable child process restrictions\" in Android\'s developer options if your device offers it.</string>
+    <string name="lost_killed_old">Android stopped Windows to free up memory or because too many processes were running. Try closing other apps and running fewer programs at once. If this happens often, tap \"What to do\" below to see the settings that can help on this device.</string>
     <string name="lost_forbidden">Android on this device blocked an operation PocketNT needs. Please report the issue so we can fix it.</string>
     <string name="lost_crashed">PocketNT crashed (signal %1$d). Please report it, so that it can be fixed.</string>
     <string name="lost_fatal">PocketNT cannot go on: %1$s</string>
@@ -379,6 +380,14 @@
     <string name="kept_battery">Let PocketNT run in the background</string>
     <string name="kept_battery_about">Under Battery, choose the setting without restrictions.</string>
     <string name="kept_more">Read more</string>
+    <string name="kept_adb">Turn the limit off from a computer</string>
+    <string name="kept_adb_about">Once, over adb; this Android has no switch for it.</string>
+    <string name="kept_adb_1213">Connect the device to a computer with USB debugging on and run this line once:\n\n%1$s</string>
+    <string name="kept_adb_12">Android 12 has only the limit itself, with no switch. Connect the device to a computer with USB debugging on and run this line once:\n\n%1$s\n\nAndroid may set the limit back later; then run it again.</string>
+    <string name="kept_adb_copy">Copy</string>
+    <string name="kept_adb_copied">Copied</string>
+    <string name="kept_huawei">Let PocketNT stay on in Huawei\'s App launch</string>
+    <string name="kept_huawei_about">There, turn Manage automatically off for PocketNT, and turn on what appears: Auto-launch, Secondary launch and Run in background.</string>
     <string name="bar_clean">Free up space</string>
     <string name="clean_looking">Looking for what can go…</string>
     <string name="clean_nothing">There is nothing to free up.</string>

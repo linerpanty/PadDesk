@@ -89,23 +89,32 @@ if command -v zig >/dev/null; then
     guest layouts -luser32
     guest langswitch -luser32
     guest pictures -luser32 -lgdi32
+    guest copyformats -luser32 -lgdi32 -lole32
     guest pressed -luser32
     guest dragged -luser32
+    guest dropfiles -luser32 -lshell32
     guest snapped -luser32
     guest captured -luser32
     guest resting -luser32
+    guest hover -luser32
     guest setcursor -luser32
+    guest framepointers -luser32
+    guest captionbuttons -luser32
     guest guards
     guest layered -lgdi32 -luser32
     guest memorydc -lgdiplus -lgdi32 -luser32
     guest hiddendc -lgdi32 -luser32
     guest messages -luser32
     guest messagepos -luser32
+    guest doublebyte -luser32
     guest automation -lole32 -loleaut32 -luser32
+    guest ansilengths -luser32
     guest msgwait -luser32
     guest signals -luser32
     guest threads -lgdi32 -luser32
     guest newapc
+    guest apcwaits -lws2_32 -luser32
+    guest routines
     guest killed
     guest threadends -lntdll
     guest earlystop
@@ -122,6 +131,7 @@ if command -v zig >/dev/null; then
     guest icons -luser32 -lgdi32
     guest maximize -luser32
     guest mdi -luser32
+    guest ansidialogs -luser32
     guest mirrored -luser32 -lgdi32
     guest points -luser32 -lgdi32
     guest menulook -luser32 -lgdi32
@@ -141,14 +151,18 @@ if command -v zig >/dev/null; then
     guest unmoved -luser32
     guest menubox -luser32 -lgdi32
     guest windowshape -luser32 -lgdi32 -municode
+    guest childregion -luser32 -lgdi32
     guest framecaption -luser32 -lgdi32
     guest look -lgdi32 -luser32
     guest dpi -lgdi32 -luser32
     guest dpiagain tests/guest/src/dpiagain.rc
     guest live_dpi -lgdi32 -luser32
     guest winhooks -luser32
+    guest carried -luser32
     guest focus -luser32
+    guest cameback -luser32
     guest ownclass -luser32
+    guest notifyformat -luser32 -lcomctl32
     guest tray -lshell32 -luser32
     guest apphive -ladvapi32
     guest pipenames
@@ -188,6 +202,7 @@ if command -v zig >/dev/null; then
     guest timer
     guest times
     guest display -ldxgi -luser32
+    guest ansiclip -luser32 -lgdi32
     guest modes -lddraw -ld3d9 -ld3d11 -ldxgi -luser32 -lgdi32
     guest oldscreen tests/guest/src/oldscreen9.cpp -lddraw -ld3d9 -luser32 -lgdi32
     guest video -ld3d11 -ld3dcompiler_47 -ldxguid -luuid
@@ -201,8 +216,11 @@ if command -v zig >/dev/null; then
     guest unmasked
     guest placement -luser32
     guest taskbar -luser32
+    guest turned -luser32 -lshell32 -lgdi32
     guest hung -luser32 -lshell32
+    guest gcroom -luser32
     guest iconplaces -luser32 -lshell32 -lole32 -luuid -ladvapi32
+    guest bartip -luser32
     guest awake -lpowrprof
     guest shutdownlevel
     guest firstsetup
@@ -216,11 +234,11 @@ if command -v zig >/dev/null; then
     guest pieces
     guest unanswered -lrpcrt4
     guest pointers -luser32
-    guest framecursor -luser32
     guest countergone -lpdh
     guest dispatchidle -luser32
     guest printwindow -ld3d11 -ldxgi -lgdi32 -luser32
     guest canceled -lntdll
+    guest fulltables -luser32
     guest canceledcalls -lrpcrt4 -luser32
     guest clrhost
     guest connections -lws2_32 -lmswsock -liphlpapi -lsetupapi -lcfgmgr32
@@ -233,9 +251,11 @@ if command -v zig >/dev/null; then
     guest devquery -lcfgmgr32 -ladvapi32
     guest drivers -lsetupapi -lntdll
     guest opening -lshlwapi -luser32 -ladvapi32
+    guest fontfile -lgdi32
     guest resources
     guest labels -ladvapi32
     guest firsthand
+    guest fontremoval -luser32 -lgdi32
     guest disk
     guest volume
     guest usage
@@ -310,7 +330,9 @@ for n in "${names[@]}"; do
         [ "$n" = gpu ] && env+=" POCKETNT_GPU_LACKS=transcode"  # its block scenes compare random bytes with WARP
         [[ $n == powersettings || $n == typing ]] && env+=" POCKETNT_INPUT=rootfs/t/input.txt"
         [ "$n" = langswitch ] && env+=" POCKETNT_KEYBOARD=00000409,00000419 POCKETNT_KEYBOARD_EXTRA=00000409,0000040D,0002040D POCKETNT_CTRL_SHIFT_LAYOUT=1 POCKETNT_INPUT=rootfs/t/input.txt"
+        [ "$n" = bartip ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/bartip.in" && adb shell ": > $PNT_DIR/rootfs/t/bartip.in" </dev/null
         [ "$n" = direction ] && env+=" POCKETNT_KEYBOARD=00000409,0000040D,0002040D POCKETNT_INPUT=rootfs/t/input.txt"
+        [ "$n" = turned ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/turn.in" && adb shell ": > $PNT_DIR/rootfs/t/turn.in" </dev/null
         [ "$n" = networks ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/net.in" && adb shell ": > $PNT_DIR/rootfs/t/net.in" </dev/null
         [ "$n" = barscale ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/bar.in" && adb shell ": > $PNT_DIR/rootfs/t/bar.in" </dev/null
         [ "$n" = gamepad ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/pad.in" && adb shell ": > $PNT_DIR/rootfs/t/pad.in" </dev/null
@@ -322,7 +344,7 @@ for n in "${names[@]}"; do
         # What the kernel logs of DLLs that something looked for in vain comes and goes, with the number of its process.
         # Output goes through a pipe, so it is in the ANSI code page; the tests print ASCII.
         adb shell "cd $PNT_DIR && TZ=Asia/Kolkata $env timeout 120 ./pocketnt --root rootfs cmd.exe /c C:\\\\t\\\\$n.cmd 2>&1; echo \"[exit \$?]\"" |
-            tr -d '\r' | LC_ALL=C sed -e '/^<[0-9]*> \[hard error\]/d' -e '/^\[gpu\] a transfer of a depth/d' >"$tmp/$n.out"
+            tr -d '\r' | LC_ALL=C sed -e '/^<[0-9]*> \[hard error\]/d' -e '/^\[gpu\] a transfer of a depth/d' -e '/^<[0-9]*> \[win32k\] no more user handles/d' >"$tmp/$n.out"
         # Mali has no distances that cull: see test_gpu.sh. Only that one scene may differ for it.
         if [ "$n" = gpu ] && grep -q "^culled: DIFFERENT" "$tmp/$n.out" && [ "$(adb shell getprop ro.hardware.egl </dev/null | tr -d '\r')" = mali ]; then
             sed -i.all -e '/^culled: DIFFERENT/,/pixels off/c\

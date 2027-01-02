@@ -142,6 +142,11 @@ static RECT on_screen(Place p) {
     return r;
 }
 
+int arrow() {
+    const RECT all = bar(), r = rect_of(layout(all.right), all.bottom, {Part::Overflow});
+    return (r.left + r.right) / 2;
+}
+
 RECT tray_rect(int i) { return on_screen({Part::Tray, i}); }
 
 void changed() { InvalidateRect(g_window, nullptr, FALSE); }
@@ -273,7 +278,7 @@ static void look_again() {
     if (status != g_status) {
         const int before = status_count();
         g_status = status;
-        if (before != status_count() && tray::overflow_shown()) tray::toggle_overflow(0);
+        if (before != status_count() && tray::overflow_shown()) tray::toggle_overflow();
         tray::refresh_list();
         changed();
     }
@@ -408,8 +413,15 @@ static void draw(HDC to) {
 
 // ---- tips ---------------------------------------------------------------------------------------
 
-// After a click the pointer may rest on the button, and with touch it always does.
+// No tip after a click or a change of the screen until the pointer leaves the button: with touch it rests where the finger was.
 static bool g_clicked;
+static DWORD g_clicked_at;
+
+static void no_tip_here() {
+    hide_tip();
+    g_clicked = true;
+    g_clicked_at = GetMessagePos();
+}
 
 static void show_tip_here() {
     if (g_clicked) return;
@@ -594,11 +606,7 @@ static void click(Place p, POINT at) {
         case Part::Desktop: show_desktop(); break;
         case Part::Status: activate_status(p.index, at); break;
         case Part::Clock: tray::toggle_list(); break;
-        case Part::Overflow: {
-            const RECT r = on_screen(p);
-            tray::toggle_overflow((r.left + r.right) / 2);
-            break;
-        }
+        case Part::Overflow: tray::toggle_overflow(); break;
         case Part::Tray: tray::mouse(p.index, WM_LBUTTONUP, at); break;
         case Part::Window: {
             // The active window's button minimizes it.
@@ -647,14 +655,20 @@ static LRESULT app_bar(const COPYDATASTRUCT &data) {
     return TRUE;
 }
 
-// Start and the other popups are drawn as they open. One that is open closes, as when another window comes to the front.
+// With another scale everything in a popup has another size. The one in front closes, as when another window comes to the front.
 static void close_popup() {
     HWND front = GetForegroundWindow();
-    if (GetWindowThreadProcessId(front, nullptr) == GetCurrentThreadId()) {
-        EndMenu();  // opened from it, such as the one of the power button
-        SendMessageW(front, WM_ACTIVATE, WA_INACTIVE, 0);
-    }
+    if (GetWindowThreadProcessId(front, nullptr) == GetCurrentThreadId()) SendMessageW(front, WM_ACTIVATE, WA_INACTIVE, 0);
     start::hide();  // while the desktop starts, it would come to the front again
+}
+
+// The popups that are open go to their places on the screen as it is now. After place(): they go by the work area and the taskbar.
+static void fit_popups() {
+    GUITHREADINFO ours{sizeof ours};
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &ours) && ours.hwndMenuOwner) EndMenu();  // a menu of ours would stay where it is; EndMenu() ends anybody's
+    start::fit();
+    switcher::fit();
+    tray::fit();
 }
 
 static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
@@ -671,15 +685,13 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == look_message()) {
         ui::load_theme();
-        close_popup();
         if (g_edge != static_cast<int>(wp) || g_touch != static_cast<int>(lp)) {
             set_metrics(static_cast<int>(wp), static_cast<int>(lp));
             g_hover = {};
-            hide_tip();
-            if (tray::overflow_shown()) tray::toggle_overflow(0);
+            no_tip_here();
             place();
-            tray::refresh_list();
         }
+        fit_popups();
         changed();
         return 0;
     }
@@ -702,12 +714,11 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DISPLAYCHANGE: {
             const int before = px(96);
             g_hover = {};
-            hide_tip();
-            if (tray::overflow_shown()) tray::toggle_overflow(0);
+            no_tip_here();  // the taskbar may come under the resting pointer
             ui::refresh_dpi();
             if (px(96) != before) close_popup();
             place();
-            tray::refresh_list();
+            fit_popups();
             changed();
             wallpaper::fit(lp);
             return 0;
@@ -738,8 +749,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK:
         case WM_RBUTTONDOWN: {
-            hide_tip();
-            g_clicked = true;
+            no_tip_here();
             Place at = place_at(p.x);
             p = Canvas::on_screen(w, p);
             if (at.part == Part::Tray) tray::mouse(at.index, msg, p);
@@ -766,7 +776,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (!(at == g_hover)) {
                 g_hover = at;
-                g_clicked = false;
+                if (GetMessagePos() != g_clicked_at) g_clicked = false;
                 hide_tip();
                 changed();
                 TRACKMOUSEEVENT t{sizeof t, TME_LEAVE | TME_HOVER, w, 500};
@@ -777,6 +787,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEHOVER: show_tip_here(); return 0;
         case WM_MOUSELEAVE:
             g_hover = {};
+            if (GetMessagePos() != g_clicked_at) g_clicked = false;
             hide_tip();
             changed();
             return 0;

@@ -81,6 +81,9 @@ struct LateStatus {
         at = *reinterpret_cast<const u32*>(at);
         narrow = true;
     }
+    // The program's own, also when the call is not over yet: what a routine is given, by which programs find their request. To be asked
+    // for before put(), which writes over the address.
+    u64 own() const { return g_wow && at && !narrow ? *reinterpret_cast<const u32*>(at) : at; }
     void put(NTSTATUS s, u64 info) const {
         if (!at) return;
         if (narrow) reinterpret_cast<u32*>(at)[1] = static_cast<u32>(info);

@@ -17,6 +17,7 @@ HICON icon_of(HWND w);
 void bring(HWND w);       // to the front, from the taskbar too
 bool in_the_middle();     // where the icons are
 void changed();           // draws it again
+int arrow();              // the middle of the arrow for hidden icons, from the side that the taskbar begins at
 int tray_slots();
 bool has_status();
 int status_count();

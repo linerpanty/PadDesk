@@ -425,8 +425,10 @@ void init_device() {
         // A pixel shader that reads a texture, passes another input on and calculates nothing gets that input wrong for some pixels
         // (Direct2D's bitmaps with PRIMITIVE_BLEND_COPY: holes in PowerPoint's small slides). The scene `passed on` shows it.
         dxbc::work_on_inputs();
-        g_list_formats = want("VK_KHR_image_format_list") || g_props.apiVersion >= VK_API_VERSION_1_2;  // for create_image
     }
+    // That one and 512.676 (a Galaxy S23) spoil what a pass goes on drawing on; create_image has more. No other was seen to.
+    if (g_props.vendorID == 0x5143 && (g_props.driverVersion >> 12 == (512u << 10 | 615) || g_props.driverVersion >> 12 == (512u << 10 | 676)))
+        g_list_formats = want("VK_KHR_image_format_list") || g_props.apiVersion >= VK_API_VERSION_1_2;
     const bool tell = g_probe || g_verbose;  // not into the output of every program
     if (tell && (g_old || !g_null)) log("[gpu] %s, null descriptors %u", g_old ? "as for Vulkan 1.1" : "dynamic rendering", g_null);
     f.features.robustBufferAccess = VK_FALSE;  // the arenas are the process's own memory
@@ -1294,6 +1296,7 @@ struct Submission {
     std::vector<Place> read_at;
     std::vector<u64> read_size;
     std::vector<Depths> depths;
+    u64 held = 0;  // bytes of staging and of dropped images that wait for this one
     u32 serial = 0;
 };
 std::mutex g_mu;
@@ -1386,6 +1389,15 @@ void completion_thread() {
 }
 
 Submission* g_now;
+u64 g_held = 0;  // of all submissions, also of those that are done and wait to be used again
+void hold(u64 size) { g_now->held += size, g_held += size; }
+void let_go(Submission* s) {
+    release_staging(s->staging);
+    for (auto& t : s->trash) t();
+    s->trash.clear();
+    g_held -= s->held;
+    s->held = 0;
+}
 u64 g_begun = 0;  // submissions so far: g_now may be the same object again, and its serial too (flush_and_wait)
 
 // Clean even a destination before submitting: a dirty CPU line must not evict
@@ -1431,9 +1443,7 @@ void start_submission() {
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         VK(vkCreateFence(g_dev, &fi, nullptr, &s->fence));
     } else {
-        release_staging(s->staging);
-        for (auto& t : s->trash) t();
-        s->trash.clear();
+        let_go(s);
         s->queries.clear();
         s->host_read = false;
         s->read_at.clear();
@@ -3295,6 +3305,7 @@ ScratchSlice scratch(u64 size, u64 page = kStagingSlabSize) {
     slab.map = static_cast<u8*>(mapped);
     slab.used = need;
     g_now->staging.push_back(slab);
+    hold(slab.size);
     return {slab.buffer, 0, slab.map};
 }
 
@@ -3617,6 +3628,25 @@ void flush_and_wait() {
     g_cv.wait(lk, [&] { return std::find(g_running.begin(), g_running.end(), s) == g_running.end(); });
 }
 
+// A program that loads all its textures at once gives the processor no time in between: what they were unpacked into, and
+// the images that others with more levels took the place of, would stay until the end, and were as much again as the textures.
+constexpr u64 kMostHeld = 256u << 20;
+void hold_less() {
+    if (g_held <= kMostHeld) return;
+    auto done = [] {
+        std::vector<Submission*> idle;
+        {
+            std::lock_guard lk(g_mu);
+            idle = g_idle;  // only this thread takes one away
+        }
+        for (Submission* s : idle) let_go(s);
+    };
+    done();
+    if (g_held <= kMostHeld) return;
+    flush_and_wait();
+    done();
+}
+
 // ---- transfers ----
 
 VkBufferImageCopy region(const TransferCmd& c, const Image& im) {
@@ -3794,10 +3824,11 @@ void create_image(const ImageCmd& c) {
         return;
     }
     VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    // Adreno's driver 512.615 spoils an image that a pass goes on drawing on, all but its first tile, if views may have other formats: often
-    // if the height is no multiple of 4, now and then with others (Word's page). It is right if it hears which formats, but not for BGRA:
-    // there each of the two formats has an image of its own, on the same memory. The scene `again` shows it. Images that shaders write to
-    // stay as they are: they may be written to as R32 too, and with that in the list the driver spoils them again.
+    // Adreno's drivers 512.615 and 512.676 spoil an image that a pass goes on drawing on, all but its first tile, if views may have other
+    // formats: the first often if the height is no multiple of 4, now and then with others (Word's page), the second with the windows of
+    // browsers. They are right if they hear which formats, but not for BGRA: there each of the two formats has an image of its own, on the
+    // same memory. The scenes `again` and `pieces` show it. Images that shaders write to stay as they are: they may be written to as R32
+    // too, and with that in the list the driver spoils them again.
     const bool spoiled = g_list_formats && !im->deep && (c.bind & 0xA0) == 0x20;
     const bool pair = spoiled && (im->vk() == VK_FORMAT_B8G8R8A8_UNORM || im->vk() == VK_FORMAT_B8G8R8A8_SRGB);
     // A pair has no VK_IMAGE_CREATE_ALIAS_BIT, which Vulkan wants here: with it the driver spoils them again.
@@ -3893,6 +3924,7 @@ void generate_mips(const View& v) {
 }
 
 void drop_image(const std::shared_ptr<Image>& im) {
+    hold(im->memory.size);
     later([im] {
         vkDestroyImage(g_dev, im->image, nullptr);
         vkDestroyImage(g_dev, im->other, nullptr);
@@ -4300,7 +4332,10 @@ void run(const Command* c, const Op op, const u32 size) {
         break;
     }
 
-    case Op::CreateImage: create_image(as<ImageCmd>(c, size)); break;
+    case Op::CreateImage:
+        hold_less();
+        create_image(as<ImageCmd>(c, size));
+        break;
     case Op::DestroyImage: {
         u32 id = as<ObjectCmd>(c, size).id;
         flush_clears();
@@ -4457,7 +4492,7 @@ void run(const Command* c, const Op op, const u32 size) {
             else if (up) {
                 const u64 bw = (u64(k.w) + 3) / 4, bh = (u64(k.h) + 3) / 4;  // as upload_decoded reads them
                 if (const u8* data = arena_at(k.at, u64(k.d - 1) * k.slice_pitch + (bh - 1) * k.row_pitch + bw * im->format.bytes))
-                    upload_decoded(k, *im, data), g_dirty = true;
+                    hold_less(), upload_decoded(k, *im, data), g_dirty = true;
                 else refuse(op, "it is not in its arena");
             } else log("[gpu] reading back format %u is not implemented", im->is.format);
             break;
