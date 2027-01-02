@@ -158,6 +158,7 @@
     <string name="lost_title">Windows が停止しました</string>
     <string name="lost_about">セッションが予期せず終了しました。詳細はレポートで確認できます。</string>
     <string name="lost_killed">メモリを空けるため、またはプロセスが多すぎたため、Android が Windows を終了しました。ほかのアプリを閉じ、同時に開くプログラムを減らすと改善することがあります。頻繁に起きる場合は、Android の開発者向けオプションで「子プロセスの制限を無効化」をオンにしてください（対応機種のみ）。</string>
+    <string name="lost_killed_old">メモリを空けるため、またはプロセスが多すぎたため、Android が Windows を終了しました。ほかのアプリを閉じ、同時に開くプログラムを減らすと改善することがあります。頻繁に起きる場合は、下の「対処方法」で、この端末で見直せる設定を確認してください。</string>
     <string name="lost_forbidden">この端末では、Android が PocketNT に必要な操作を制限しています。修正のため、問題をご報告ください。</string>
     <string name="lost_crashed">PocketNT がクラッシュしました（シグナル %1$d）。修正できるよう、ご報告ください。</string>
     <string name="lost_fatal">PocketNT を続行できません: %1$s</string>
@@ -309,6 +310,14 @@
     <string name="kept_battery">PocketNT のバックグラウンド動作を許可する</string>
     <string name="kept_battery_about">「バッテリー」で制限なしの設定を選んでください。</string>
     <string name="kept_more">詳しく見る</string>
+    <string name="kept_adb">パソコンから子プロセスの制限を解除する</string>
+    <string name="kept_adb_about">この Android には切り替えるスイッチがないため、adb で一度だけコマンドを実行します。</string>
+    <string name="kept_adb_1213">USB デバッグをオンにして端末をパソコンに接続し、次のコマンドを一度だけ実行してください。\n\n%1$s</string>
+    <string name="kept_adb_12">Android 12 には制限を切り替えるスイッチがないため、上限の値を変更します。USB デバッグをオンにして端末をパソコンに接続し、次のコマンドを一度だけ実行してください。\n\n%1$s\n\n後で Android が上限を元に戻すことがあります。その場合は、もう一度実行してください。</string>
+    <string name="kept_adb_copy">コピー</string>
+    <string name="kept_adb_copied">コピーしました</string>
+    <string name="kept_huawei">HUAWEI の「アプリ起動」で PocketNT の動作を許可する</string>
+    <string name="kept_huawei_about">PocketNT の「自動的に管理」をオフにし、表示される「バックグラウンドで実行」など 3 つの項目をすべてオンにしてください。</string>
     <string name="bar_clean">空き容量を増やす</string>
     <string name="clean_looking">削除できるものを探しています…</string>
     <string name="clean_nothing">削除できるものはありません。</string>

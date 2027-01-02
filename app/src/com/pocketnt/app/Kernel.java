@@ -2,6 +2,7 @@ package com.pocketnt.app;
 
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
+import android.os.Build;
 import android.os.SystemClock;
 import android.system.Os;
 import android.system.OsConstants;
@@ -329,7 +330,7 @@ final class Kernel {
         Integer code = exit;
         if (root().getUsableSpace() < 100_000_000) return ctx.getString(R.string.lost_space);
         if (code == null) return ctx.getString(R.string.lost_about);
-        if (code == 128 + OsConstants.SIGKILL) return ctx.getString(R.string.lost_killed);
+        if (code == 128 + OsConstants.SIGKILL) return ctx.getString(Build.VERSION.SDK_INT >= 34 ? R.string.lost_killed : R.string.lost_killed_old);
         if (code == 128 + OsConstants.SIGSYS) return ctx.getString(R.string.lost_forbidden);
         if (code == 127) return ctx.getString(R.string.lost_fatal, why);
         if (code > 128) return ctx.getString(R.string.lost_crashed, code - 128);
