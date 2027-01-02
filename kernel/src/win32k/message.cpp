@@ -84,7 +84,7 @@ u32 queue_bits(Queue& q) {
     u64 t = now_ms();
     for (auto& tm : q.timers)
         if (tm.due <= t) b |= QS_TIMER;
-    if ((q.track_flags & 1) && q.hover_due && t >= q.hover_due) b |= QS_TIMER;
+    if ((q.track_flags & 1) && t >= q.hover_due) b |= QS_TIMER;
     return b;
 }
 
@@ -95,7 +95,7 @@ u32 fresh_bits(Queue& q) {
     const u64 t = now_ms();
     for (auto& tm : q.timers)
         if (tm.due <= t && tm.due > q.timers_seen) b |= QS_TIMER;
-    if ((q.track_flags & 1) && q.hover_due && t >= q.hover_due) b |= QS_TIMER;
+    if ((q.track_flags & 1) && t >= q.hover_due) b |= QS_TIMER;
     return b;
 }
 void looked_at(Queue& q, u32 bits) {
@@ -985,9 +985,8 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
         }
     }
     u64 t = now_ms();
-    if ((q.track_flags & 1) && q.hover_due && t >= q.hover_due) {
+    if ((q.track_flags & 1) && t >= q.hover_due) {
         q.track_flags &= ~1u;
-        q.hover_due = 0;
         if (Window* w = window(q.track_hwnd)) {
             i32 x, y;
             cursor_pos(x, y);
@@ -1016,7 +1015,7 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
 
 // How long until the next timer runs out, of those that did not before `after`.
 static u64 timer_wait(Queue& q, u64 max_ms, u64 after = 0) {
-    u64 t = now_ms(), due = q.hover_due ? q.hover_due : ~0ull;
+    u64 t = now_ms(), due = (q.track_flags & 1) ? q.hover_due : ~0ull;
     for (auto& tm : q.timers)
         if (tm.due > after) due = std::min(due, tm.due);
     if (due == ~0ull) return max_ms;
@@ -1626,7 +1625,7 @@ NTSYS(NtUserTrackMouseEvent) {
     q.track_flags = fl & 0x13;
     q.hover_time = *gp<u32>(p + 0x10);
     if (!q.hover_time || q.hover_time == 0xFFFFFFFF) q.hover_time = 400;
-    q.hover_due = (fl & 1) ? now_ms() + q.hover_time : 0;
+    q.hover_due = now_ms() + q.hover_time;
     return 1;
 }
 

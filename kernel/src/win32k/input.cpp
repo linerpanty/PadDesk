@@ -564,7 +564,6 @@ void check_leave(i32 x, i32 y, Window* now) {
                 bool nc = q.track_flags & 0x10;
                 q.track_flags = 0;
                 q.track_hwnd = 0;
-                q.hover_due = 0;
                 post_message(t, nc ? 0x2A2 : 0x2A3 /*WM_MOUSELEAVE*/, 0, 0);
             }
         }
@@ -633,7 +632,7 @@ void pointer(i32 x, i32 y, u32 buttons, const i32* moved = nullptr) {
     }
     if (!w || !w->tid) return;
     Queue& q = queue_of(w->tid);
-    if (q.hover_due) q.hover_due = now_ms() + q.hover_time;
+    q.hover_due = now_ms() + q.hover_time;
     // The thread that gets it finds out what part of which window it is (message.cpp).
     auto send = [&](u32 msg) {
         if (msg == 0x200 && !q.input.empty() && q.input.back().raw && q.input.back().message == 0x200) {
