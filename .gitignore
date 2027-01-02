@@ -45,3 +45,7 @@ local.properties
 *.idsig
 *.jks.bak
 *.keystore.*
+PadDeskSigning*/
+*.dpapi
+*lineage*.bin
+*.lineage
