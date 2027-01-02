@@ -2,13 +2,20 @@
 
 Android スマホ・タブレットで Windows アプリを使うための実行環境です。タスクバーを指で操作したり、画面を縦にして文書を読んだりできます。外部モニターにもデスクトップを映せます。パソコンや root 権限は不要です。
 
-**[PadDesk 0.3.20 をダウンロード](https://github.com/linerpanty/PadDesk/releases/latest)**　·　[SHA-256](https://github.com/linerpanty/PadDesk/releases/latest/download/PadDesk.apk.sha256)　·　[初回セットアップ](docs/install.md)　·　[タブレットの設定](docs/tablet.md)　·　[変更履歴](CHANGELOG.md)
+**[PadDesk 0.3.21 をダウンロード](https://github.com/linerpanty/PadDesk/releases/latest)**　·　[SHA-256](https://github.com/linerpanty/PadDesk/releases/latest/download/PadDesk.apk.sha256)　·　[初回セットアップ](docs/install.md)　·　[タブレットの設定](docs/tablet.md)　·　[変更履歴](CHANGELOG.md)
 
-## 0.3.20 の変更点
+## 0.3.21 の変更点
 
-Direct3D 9 の一部のゲームを全画面で起動すると、ゲームが終了する問題を修正しました。
+PocketNT 0.6.2～0.6.5 の不具合修正と改善のうち、PadDesk に必要なものを取り込みました。
 
-Xiaomi Pad Mini で Steam 版 LIMBO を全画面で起動し、移動、ジャンプ、メニュー操作、終了後のデスクトップ復帰を確認しました。 [実機での確認結果](docs/programs.md)
+- エクスプローラーを開いた後に Direct3D 9 のゲームを全画面で起動すると、画面が真っ白になる問題を修正しました。
+- 同時に動かせるプログラムを 64 個から 256 個に増やしました。
+- 古い形式（ANSI）のプログラムで、日本語が「?」になる問題や途中で切れる問題を修正しました。
+- Windows がインターネット接続を認識し、ファイアウォールと BITS（バックグラウンド転送）が動くようになりました。
+
+ファイアウォールなどのサービスが常駐するため、メモリの使用量が約 50 MiB 増えます。
+
+[すべての変更点](CHANGELOG.md)　·　[実機での確認結果](docs/programs.md)
 
 ## 使い方
 
