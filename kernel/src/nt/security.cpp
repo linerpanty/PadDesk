@@ -17,6 +17,7 @@
 
 #include "../file.hpp"
 #include "../fs.hpp"
+#include "../ke.hpp"
 #include "../log.hpp"
 #include "../registry.hpp"
 #include "../syscall.hpp"
@@ -32,6 +33,7 @@ constexpr char kSecurity[] = "user.nt.security";
 constexpr u32 kOwner = 1, kGroup = 2, kDacl = 4, kLabel = 0x10;
 constexpr u32 kProtectDacl = 0x80000000, kUnprotectDacl = 0x20000000;
 constexpr u16 kSaclPresent = 0x10, kDaclPresent = 0x4, kDaclBits = 0x4 | 0x8 | 0x100 | 0x400 | 0x1000, kDaclProtected = 0x1000, kSelfRelative = 0x8000;
+constexpr u16 kDaclAutoAsked = 0x100, kDaclAuto = 0x400, kSaclAuto = 0x800;
 constexpr size_t kMax = 3000;  // what the host keeps with the file at most
 
 struct Descriptor {
@@ -51,7 +53,7 @@ Descriptor read_descriptor(u64 sd) {
         u32 off = *gp<u32>(sd + 4 + 4 * i);
         return off ? sd + off : 0;
     };
-    d.control = control & kDaclBits;
+    d.control = control & (kDaclBits | kSaclAuto);
     if (u64 p = part(0)) d.owner.assign(gp<char>(p), sid_size(p));
     if (u64 p = part(1)) d.group.assign(gp<char>(p), sid_size(p));
     if (u64 p = part(2); p && (control & kSaclPresent)) d.label.assign(gp<char>(p), *gp<u16>(p + 2));
@@ -76,6 +78,7 @@ std::string write_descriptor(const Descriptor& d, u32 what) {
         control |= d.control;
         part(16, d.dacl);
     }
+    if (what & kLabel) control |= d.control & kSaclAuto;
     if ((what & kLabel) && !d.label.empty()) {
         control |= kSaclPresent;
         part(12, d.label);
@@ -193,11 +196,80 @@ void change_descriptor(Descriptor& d, u64 sd, u32 what) {
     if ((what & kGroup) && !given.group.empty()) d.group = given.group;
     if ((what & kDacl) && (given.control & kDaclPresent)) {
         d.dacl = given.dacl;
-        d.control = given.control;
+        d.control = (given.control & kDaclBits) | (d.control & kSaclAuto);
         if (what & kProtectDacl) d.control |= kDaclProtected;
         if (what & kUnprotectDacl) d.control &= ~kDaclProtected;
     }
     if (what & kLabel) d.label = given.label;
+}
+
+// ---- what Windows makes of the lists of registry keys; measured there from outside ----
+
+constexpr u8 kObjectInherit = 1, kContainerInherit = 2, kNoPropagate = 4, kInheritOnly = 8, kInherited = 0x10;
+constexpr u32 kKeyRights[4] = {0x20019, 0x20006, 0x20039, 0xF003F};
+
+template <typename F>
+void each_entry(std::string& acl, F f) {
+    for (size_t at = 8; at + 8 <= acl.size();) {
+        u16 size;
+        std::memcpy(&size, &acl[at + 2], 2);
+        if (size < 8 || at + size > acl.size()) return;
+        f(&acl[at], size);
+        at += size;
+    }
+}
+
+void key_rights_in(char* entry) {
+    u32 mask;
+    std::memcpy(&mask, entry + 4, 4);
+    mask = generic_rights(mask, kKeyRights);
+    std::memcpy(entry + 4, &mask, 4);
+}
+
+// Generic rights become those of a key. An entry that is only there for keys below keeps what it says.
+void as_key_list(std::string& acl) {
+    each_entry(acl, [](char* e, u16) {
+        if (!(e[1] & kInheritOnly)) key_rights_in(e);
+    });
+}
+
+// What a new key gets of its parent's list; empty if that has nothing for it. Entries for objects only go on to whom they are for: a key
+// is a container. CREATOR OWNER and CREATOR GROUP stand for the new key's own here, and go on as what they are. A label that came this
+// way says so, a right does not.
+std::string inherited_list(std::string parent, const std::string& owner, const std::string& group, bool label) {
+    std::string out;
+    u16 count = 0;
+    auto add = [&](std::string entry, u8 flags) {
+        const u16 size = static_cast<u16>(entry.size());
+        entry[1] = static_cast<char>(flags | (label ? kInherited : 0));
+        std::memcpy(&entry[2], &size, 2);
+        out += entry;
+        ++count;
+    };
+    if (parent.size() < 8) return {};
+    each_entry(parent, [&](char* e, u16 size) {
+        const u8 flags = static_cast<u8>(e[1]), on = flags & kNoPropagate ? 0 : flags & (kObjectInherit | kContainerInherit);
+        if (!(flags & kContainerInherit)) {
+            if (on) add(std::string(e, size), on | kInheritOnly);
+            return;
+        }
+        static constexpr char kCreator[] = "\1\1\0\0\0\0\0\3";  // S-1-3-
+        u32 mask, who = ~0u;
+        std::memcpy(&mask, e + 4, 4);
+        if (!label && size >= 20 && !std::memcmp(e + 8, kCreator, 8)) std::memcpy(&who, e + 16, 4);
+        const bool creator = who <= 1;
+        if (label || (!creator && !(mask & 0xF0000000))) return add(std::string(e, size), on);
+        std::string here(e, creator ? 8 : size);
+        if (creator) here += who ? group : owner;
+        key_rights_in(here.data());
+        add(here, 0);
+        if (on) add(std::string(e, size), on | kInheritOnly);
+    });
+    if (!count) return {};
+    const u16 size = static_cast<u16>(8 + out.size());
+    parent.resize(8);
+    std::memcpy(&parent[2], &size, 2), std::memcpy(&parent[4], &count, 2);
+    return parent + out;
 }
 
 std::shared_ptr<RegNode> key_of(u64 handle) {
@@ -231,8 +303,21 @@ bool has_descriptor(u64 handle) {
     return handles().get(handle) || handle == kCurrentProcess || handle == kCurrentThread || win32k::desktop_or_station(handle);
 }
 
+std::string label_acl(const Label& label) {
+    u8 b[40] = {};
+    const u32 sid = write_sid(reinterpret_cast<u64>(b) + 16, 16, {label.level});
+    const u16 ace = static_cast<u16>(8 + sid), acl = static_cast<u16>(8 + ace), count = 1;
+    b[0] = 2;  // ACL_REVISION
+    std::memcpy(b + 2, &acl, 2);
+    std::memcpy(b + 4, &count, 2);
+    b[8] = 0x11;  // SYSTEM_MANDATORY_LABEL_ACE_TYPE
+    std::memcpy(b + 10, &ace, 2);
+    std::memcpy(b + 12, &label.mask, 4);
+    return std::string(reinterpret_cast<char*>(b), acl);
+}
+
 // Tokens, processes and threads always have a mandatory label, and programs count on it: the sandbox of Chromium takes the
-// first ACE without looking whether there is one. Files have one only if somebody gave it to them.
+// first ACE without looking whether there is one. Anything else has one only if somebody gave it one.
 std::string label_of(u64 handle) {
     u32 mask = 3;  // SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, NO_READ_UP
     std::shared_ptr<Token> token;
@@ -240,26 +325,40 @@ std::string label_of(u64 handle) {
         auto o = handles().get(handle);
         if (!o) return {};
         if (o->type == ObjType::Token) token = std::static_pointer_cast<Token>(o), mask = 1;
-        else if (o->type != ObjType::Process && o->type != ObjType::Thread) return {};
+        else if (o->type != ObjType::Process && o->type != ObjType::Thread) {
+            const Label l = o->cell ? o->cell->label : o->label;
+            return l.given ? label_acl(l) : std::string();
+        }
     }
     if (!token) token = process_token();
-    u8 b[40] = {};
-    const u32 sid = write_sid(reinterpret_cast<u64>(b) + 16, 16, {integrity(*token)});
-    const u16 ace = static_cast<u16>(8 + sid), acl = static_cast<u16>(8 + ace), count = 1;
-    b[0] = 2;  // ACL_REVISION
-    std::memcpy(b + 2, &acl, 2);
-    std::memcpy(b + 4, &count, 2);
-    b[8] = 0x11;  // SYSTEM_MANDATORY_LABEL_ACE_TYPE
-    std::memcpy(b + 10, &ace, 2);
-    std::memcpy(b + 12, &mask, 4);
-    return std::string(reinterpret_cast<char*>(b), acl);
+    return label_acl({true, mask, integrity(*token)});
+}
+
+// The first label in what a descriptor has for a SACL: a program that audits something has other entries there.
+Label label_in(const std::string& acl) {
+    for (size_t at = 8; at + 20 <= acl.size();) {
+        u16 size;
+        std::memcpy(&size, &acl[at + 2], 2);
+        Label l{true};
+        std::memcpy(&l.mask, &acl[at + 4], 4);
+        std::memcpy(&l.level, &acl[at + 16], 4);
+        if (acl[at] == 0x11 && acl[at + 9] == 1) return l;
+        if (size < 8) break;
+        at += size;
+    }
+    return {};
 }
 
 }  // namespace
 
+Label given_label(u64 attributes) {
+    const u64 sd = attributes ? gp<ObjectAttributes>(attributes)->SecurityDescriptor : 0;
+    return sd ? label_in(read_descriptor(sd).label) : Label{};
+}
+
 std::string new_security(u64 sd) {
     Descriptor d = default_descriptor(process_token()->account);
-    change_descriptor(d, sd, kOwner | kGroup | kDacl);
+    change_descriptor(d, sd, kOwner | kGroup | kDacl | kLabel);
     // The generic rights become those of a file: CreateNamedPipe without a descriptor gives a DACL with them.
     for (size_t at = 8; at + 8 <= d.dacl.size();) {
         u16 size;
@@ -274,13 +373,32 @@ std::string new_security(u64 sd) {
         if (size < 8) break;
         at += size;
     }
-    return write_descriptor(d, kOwner | kGroup | kDacl);
+    return write_descriptor(d, kOwner | kGroup | kDacl | kLabel);
+}
+
+void secure_new_key(RegNode& n, u64 sd) {
+    RegistryLock lk;
+    if (!sd && (!n.parent || n.parent->security.empty())) return;  // it has what every key has
+    const Descriptor parent = n.parent ? descriptor_of(*n.parent) : default_descriptor(process_token()->account);
+    Descriptor d = default_descriptor(process_token()->account), given = sd ? read_descriptor(sd) : Descriptor{};
+    if (!given.owner.empty()) d.owner = given.owner;
+    if (!given.group.empty()) d.group = given.group;
+    if (given.control & kDaclPresent) {  // then nothing comes from the parent
+        d.dacl = given.dacl;
+        d.control = given.control & (kDaclPresent | kDaclProtected);
+        as_key_list(d.dacl);
+    } else if (d.dacl = inherited_list(parent.dacl, d.owner, d.group, false); d.dacl.empty()) {
+        d.dacl = make_dacl({{kKeyRights[3], 1, {0}}}, 0);  // the token's list for what gets no other: Everyone
+    }
+    d.label = given.label.empty() ? inherited_list(parent.label, {}, {}, true) : given.label;
+    d.control |= kSaclAuto;
+    reg_set_security(n, write_descriptor(d, kOwner | kGroup | kDacl | kLabel));
 }
 
 void set_file_security(const std::string& path, u64 sd, u32 what) {
     Descriptor d = descriptor_of(path);
     change_descriptor(d, sd, what);
-    std::string all = write_descriptor(d, kOwner | kGroup | kDacl);
+    std::string all = write_descriptor(d, kOwner | kGroup | kDacl | kLabel);
     if (all.size() > kMax || setxattr(path.c_str(), kSecurity, all.data(), all.size(), 0) != 0)
         PN_INFO("[file] the security descriptor of %s is not kept (%zu bytes)", path.c_str(), all.size());
 }
@@ -293,7 +411,7 @@ NTSYS(NtQuerySecurityObject) {
     // What is no file belongs to who asks: a service that makes a pipe looks whether it is its own.
     const auto pipe = pipe_of(c.arg(0));
     Descriptor d = key ? descriptor_of(*key) : pipe ? descriptor_of(*pipe) : path.empty() ? default_descriptor(process_token()->account) : descriptor_of(path);
-    if (!key && c.arg32(1) & kLabel) d.label = label_of(c.arg(0));
+    if (!key && !pipe && path.empty() && c.arg32(1) & kLabel) d.label = label_of(c.arg(0));
     std::string sd = write_descriptor(d, c.arg32(1));
     if (c.arg(4)) *gp<u32>(c.arg(4)) = static_cast<u32>(sd.size());
     if (c.arg32(3) < sd.size()) return st::BUFFER_TOO_SMALL;
@@ -309,13 +427,25 @@ NTSYS(NtSetSecurityObject) {
     if (const auto pipe = pipe_of(c.arg(0))) {
         Descriptor d = descriptor_of(*pipe);
         change_descriptor(d, c.arg(2), c.arg32(1));
-        set_pipe_security(*pipe, write_descriptor(d, kOwner | kGroup | kDacl));
+        set_pipe_security(*pipe, write_descriptor(d, kOwner | kGroup | kDacl | kLabel));
     }
     if (const auto key = key_of(c.arg(0))) {
         RegistryLock lk;
         Descriptor d = descriptor_of(*key);
-        change_descriptor(d, c.arg(2), c.arg32(1));
+        const u32 what = c.arg32(1) & ~(kProtectDacl | kUnprotectDacl);  // for a key it is the descriptor that says so
+        change_descriptor(d, c.arg(2), what);
+        if (what & kDacl) {
+            if (!(*gp<u16>(c.arg(2) + 2) & kDaclPresent)) d.dacl.clear(), d.control = (d.control & kSaclAuto) | kDaclPresent;  // no list: all may
+            as_key_list(d.dacl);
+            if (!(d.control & kDaclAutoAsked)) d.control &= ~kDaclAuto;
+            d.control &= ~kDaclAutoAsked;
+        }
+        if (what & kLabel) d.control &= ~kSaclAuto;
         return reg_set_security(*key, write_descriptor(d, kOwner | kGroup | kDacl | kLabel));
+    }
+    if (auto o = handles().get(c.arg(0)); o && o->type != ObjType::File && c.arg32(1) & kLabel) {
+        ke::Guard g;
+        (o->cell ? o->cell->label : o->label) = label_in(read_descriptor(c.arg(2)).label);
     }
     return st::SUCCESS;
 }

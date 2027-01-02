@@ -284,6 +284,7 @@ bool share(const std::shared_ptr<Object>& o) {
         }
         default: return false;
     }
+    c->label = o->label;
     adopt(c, o);
     return true;
 }
@@ -295,6 +296,7 @@ std::shared_ptr<Object> share_section(const Section& s) {
     c->prot = s.prot;
     c->attrs = s.attrs;
     c->image = s.image;
+    c->label = s.label;
     c->nt_path = sstr(s.nt_path);
     c->host_path.assign(s.host_path.data(), s.host_path.size());
     if (s.host_path.empty()) {
@@ -864,6 +866,10 @@ void answer(Message& q, Message& a) {
         }
         case RpcOp::UnmapView:
             a.status = as.unmap_view(q.a[0], q.a[1]);
+            break;
+        case RpcOp::OpenImageCow:
+            a.a[0] = as.open_image_cow(q.a[0], q.a[1]);
+            a.status = st::SUCCESS;
             break;
         case RpcOp::CloseHandle:
             a.status = close_handle(q.a[0]);

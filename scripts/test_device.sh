@@ -31,6 +31,7 @@ if [ ${#names[@]} -eq 0 ]; then
         n=$(basename "$f" .cmd)
         [[ $n == _* ]] && continue  # helpers that tests call
         [[ -n "${X86:-}" && ( $n == atomics || $n == answers ) ]] && continue  # these know 64-bit processors and structures only
+        [[ $n == imagecow && -z "${X86:-}" ]] && continue  # PE32 image data
         [ -f "tests/guest/$n.expected" ] || [ $update = 1 ] || continue
         names+=("$n")
     done
@@ -80,6 +81,7 @@ if command -v zig >/dev/null; then
     [ -n "${X86:-}" ] || guest atomics
     guest changes
     guest keysecurity -ladvapi32 -municode
+    guest newkey -ladvapi32
     guest keyrights -ladvapi32 -lntdll
     guest handover
     guest starting
@@ -99,6 +101,7 @@ if command -v zig >/dev/null; then
     guest hover -luser32
     guest setcursor -luser32
     guest framepointers -luser32
+    guest scrollcursors -lgdi32 -luser32
     guest captionbuttons -luser32
     guest guards
     guest layered -lgdi32 -luser32
@@ -114,6 +117,8 @@ if command -v zig >/dev/null; then
     guest threads -lgdi32 -luser32
     guest newapc
     guest apcwaits -lws2_32 -luser32
+    guest packetowner -lws2_32
+    guest auditrights -ladvapi32
     guest routines
     guest killed
     guest threadends -lntdll
@@ -147,6 +152,7 @@ if command -v zig >/dev/null; then
     guest closing -luser32
     guest menuids -luser32
     guest minimized -luser32 -municode
+    guest windowstates -luser32
     guest classmodule -luser32
     guest unmoved -luser32
     guest menubox -luser32 -lgdi32
@@ -175,6 +181,7 @@ if command -v zig >/dev/null; then
     guest extendview
     guest handedpipe -municode
     guest codedata
+    [ -z "${X86:-}" ] || guest imagecow
     guest dibs -luser32 -lgdi32 -lcomctl32
     guest gdi_edges -lgdi32 -luser32
     guest gpu -ld3d11 -ld3dcompiler_47 -ldxguid
@@ -198,6 +205,7 @@ if command -v zig >/dev/null; then
     guest gl_edges -lopengl32 -lgdi32 -luser32
     guest vk_draw
     guest workgroup -lnetapi32
+    guest sectiontail
     guest clock -lapi-ms-win-core-realtime-l1-1-1
     guest timer
     guest times
@@ -205,12 +213,16 @@ if command -v zig >/dev/null; then
     guest ansiclip -luser32 -lgdi32
     guest modes -lddraw -ld3d9 -ld3d11 -ldxgi -luser32 -lgdi32
     guest oldscreen tests/guest/src/oldscreen9.cpp -lddraw -ld3d9 -luser32 -lgdi32
+    guest surfaces -lddraw -luser32 -lgdi32
+    guest metafile -lgdi32 -luser32
     guest video -ld3d11 -ld3dcompiler_47 -ldxguid -luuid
     guest textscale -luser32 -lgdi32
     guest barscale -luser32 -lgdi32
     guest startscale -luser32
     guest monitorof -luser32
+    guest popupplace -luser32
     guest fullmode -luser32
+    guest wallpaper -luser32 -lgdi32
     guest sixteen -ld3d11 -ldxgi -luser32 -lgdi32
     guest dying
     guest unmasked
@@ -234,7 +246,9 @@ if command -v zig >/dev/null; then
     guest pieces
     guest unanswered -lrpcrt4
     guest pointers -luser32
+    guest pointermove -luser32
     guest countergone -lpdh
+    guest mediacontrols -luser32
     guest dispatchidle -luser32
     guest printwindow -ld3d11 -ldxgi -lgdi32 -luser32
     guest canceled -lntdll
@@ -245,6 +259,8 @@ if command -v zig >/dev/null; then
     guest datagrams -lws2_32
     guest refused -lws2_32
     guest networks -lws2_32 -liphlpapi
+    guest online -lole32 -loleaut32 -luuid
+    guest groups -ladvapi32
     guest devices -lsetupapi -lcfgmgr32 -ladvapi32 -luser32
     guest consoleio
     guest regwatch
@@ -271,9 +287,11 @@ if command -v zig >/dev/null; then
     guest reframe -luser32 -lgdi32
     guest layers -luser32 -lgdi32
     guest menuvisuals -ld3d11 -ldxgi -ldcomp -lgdi32 -luser32
+    guest blurbehind -ld3d11 -ldxgi -ldcomp -ldwmapi -lgdi32 -luser32
     guest folders -lshell32 -lole32 -luuid
     guest records -lole32 -loleaut32 -luuid
     guest contexts -luser32
+    guest ctxwhere
     guest packet -luser32
     guest typing -luser32
     guest scrolling -luser32
@@ -289,6 +307,7 @@ if command -v zig >/dev/null; then
     guest regiondc -lgdi32 -luser32
     guest scrollpaint -lgdi32 -luser32
     guest rawinput -luser32
+    guest keypoll -ldinput8 -ldxguid -luser32
     guest gamepad -lsetupapi -lcfgmgr32 -lhid -ldinput8 -ldxguid -lxinput1_4 -luser32
     guest waitable -ld3d11 -ldxgi -ldxguid -luser32
     guest pace -ld3d11 -ldxgi -ldxguid -luser32  # and for pace_gpu
@@ -334,11 +353,17 @@ for n in "${names[@]}"; do
         [ "$n" = direction ] && env+=" POCKETNT_KEYBOARD=00000409,0000040D,0002040D POCKETNT_INPUT=rootfs/t/input.txt"
         [ "$n" = turned ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/turn.in" && adb shell ": > $PNT_DIR/rootfs/t/turn.in" </dev/null
         [ "$n" = networks ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/net.in" && adb shell ": > $PNT_DIR/rootfs/t/net.in" </dev/null
+        [ "$n" = wallpaper ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/wallpaper.in" && adb shell ": > $PNT_DIR/rootfs/t/wallpaper.in" </dev/null
         [ "$n" = barscale ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/bar.in" && adb shell ": > $PNT_DIR/rootfs/t/bar.in" </dev/null
         [ "$n" = gamepad ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/pad.in" && adb shell ": > $PNT_DIR/rootfs/t/pad.in" </dev/null
+        [ "$n" = keypoll ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/keypoll.in" && adb shell ": > $PNT_DIR/rootfs/t/keypoll.in" </dev/null
         if [[ $n == live_dpi || $n == startscale ]]; then
             adb shell "cd $PNT_DIR && : >rootfs/t/$n.in"
             env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/$n.in"
+        fi
+        if [ "$n" = vk_chosen ]; then  # the phone's own Vulkan, as if somebody had chosen it
+            env+=" POCKETNT_VULKAN_DRIVER=$PNT_DIR/rootfs/t/vkdriver/libvulkan.so"
+            adb shell "cd $PNT_DIR/rootfs/t && rm -rf vkdriver && mkdir vkdriver && ln -s /system/lib64/libvulkan.so vkdriver/" </dev/null
         fi
         # In a time zone of its own, so that the time test does not depend on the phone's.
         # What the kernel logs of DLLs that something looked for in vain comes and goes, with the number of its process.

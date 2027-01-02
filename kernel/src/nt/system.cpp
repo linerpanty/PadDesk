@@ -532,6 +532,9 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
             std::memset(gp<void>(buf), 0, 0x20);
             if (ret) *ret = 0x20;
             return st::SUCCESS;
+        case 0x86:  // SystemPolicyInformation: no ClipSp/software policy value configured
+            if (len < 0x20) return st::INFO_LENGTH_MISMATCH;
+            return st::OBJECT_NAME_NOT_FOUND;
         case 0xFD:
             return handle_count(buf, len, ret);
         case 0x46:   // SystemObjectSecurityMode
@@ -1233,6 +1236,8 @@ static const char* hard_error_name(u32 code) {
     case 0xC0000138u: return "STATUS_ORDINAL_NOT_FOUND";
     case 0xC000007Bu: return "STATUS_INVALID_IMAGE_FORMAT";
     case 0xC000012Fu: return "STATUS_INVALID_IMAGE_NOT_MZ";
+    case 0xC0000130u: return "STATUS_INVALID_IMAGE_PROTECT";
+    case 0xC0000131u: return "STATUS_INVALID_IMAGE_WIN_16";
     case 0xC0000005u: return "STATUS_ACCESS_VIOLATION";
     case 0xC0000144u:
     case 0xD0000144u: return "STATUS_UNHANDLED_EXCEPTION";

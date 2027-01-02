@@ -98,6 +98,10 @@ struct Window {
     // left it transparent. Negative: everywhere.
     bool glass = false;
     Rect glass_margins;
+    // DwmEnableBlurBehindWindow: what is behind it shows through as its picture has it, whose colours are multiplied by alpha. Not
+    // through the frame, and not where it has glass.
+    bool sheer = false;
+    bool by_alpha() const { return sheer && !glass; }
     u64 menu = 0;              // HMENU of a top-level window
     u64 sysmenu = 0;           // its copy of the system menu, once asked for
     bool has_sysmenu = false;  // it was made with WS_SYSMENU: the menu stays when the style goes, and says whether it can be closed
@@ -143,6 +147,10 @@ struct Window {
     Rect& rect() const { return f<Rect>(wnd::rcWindow); }    // screen coordinates
     Rect& client() const { return f<Rect>(wnd::rcClient); }  // screen coordinates
     bool child() const { return (style() & (WS_CHILD | WS_POPUP)) == WS_CHILD; }
+    // A console uses LWA_ALPHA even at full opacity. Its ordinary GDI
+    // bitmap can use the same frame as a non-layered window.
+    bool opaque_frame() const { return !layered || (layered == 0x8A && alpha == 255 && !own_picture); }
+    bool wizard_caption() const;
     bool visible() const { return (style() & WS_VISIBLE) != 0; }
     // user32 answers GetUpdateRect itself when the window has no update region.
     void set_update(const Rect& r) {
@@ -336,7 +344,7 @@ void post_thread_message(u32 tid, u32 msg, u64 wp, u64 lp);
 // Answers the messages other threads sent to this one; true if there was one of a program's.
 bool receive_sent(Call& c, Queue& q);
 // Takes the next message (as PeekMessage does); with wait, only returns with one.
-bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m);
+bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m, bool to_client = false);
 // Timers that ran out before `after` do not end the wait.
 void wait_for_message(Queue& q, u64 max_ms = 500, u64 after = 0);
 // Waits until something comes that was not there at `seen`, the queue's ev.seq before it was looked through. For those who
@@ -414,6 +422,12 @@ u32 pointer_shape();  // the same of the pointer as it is now: 0 as well where t
 bool pointer_held();  // a game turns its view with the mouse: it hides the pointer, and keeps it in one place
 u32 cursor_shape(u64 hcursor);  // an IDC_* number, 0 for none, 1 for a program's own
 u64 system_cursor(u32 id);      // of IDC_*
+// A pointer as a picture, for one that is a program's own: its colours, and where in it the pointer points.
+struct PointerPicture {
+    i32 w = 0, h = 0, x = 0, y = 0;
+    std::vector<u32> bgra;
+};
+bool pointer_picture(PointerPicture& out);  // of the pointer as it is now
 i32 icon_pixels(u64 hicon, std::vector<u32>& bgra);  // its width and height, 0 if it has none
 
 // ---- menus (menu.cpp) ---------------------------------------------------------------------
@@ -533,7 +547,7 @@ bool raw_mouse_only();                 // the same answer for the mouse, without
 bool raw_key(u8 vk, u32 scan, bool down);
 void raw_pad(int i, u32 seq);  // a game controller has another state (nt/pad.cpp)
 void raw_pad_came(int i, bool there);
-void raw_gone(u32 tid);
+void raw_gone(u32 pid);
 // One line of input from outside (host.cpp): see the format there.
 void input_line(const std::string& line);
 void check_leave(i32 x, i32 y, Window* now);  // the pointer is on `now`: tells the window it was on, if that asked
@@ -638,6 +652,7 @@ struct Display {
     std::atomic<u32> theme{0};     // the visual style: 1 wanted, 2 being loaded, 3 done
     std::atomic<u32> ending{0};    // the session: 1 shut down, 2 restart
     std::atomic<u32> networks{0};  // counts up when the phone has another network; a futex (nt/nsi.cpp)
+    std::atomic<u32> gateway{0};   // the way out of that network, an IPv4 address as in memory; 0: not known
     std::atomic<u32> tray_status{0};  // media volume (0..100), network type (bits 8..9), reported (bit 10)
     std::atomic<u32> battery{0};  // percentage, then present, online, charging, discharging in bits 8..11
     DisplayRequest requests[32];

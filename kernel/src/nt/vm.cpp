@@ -330,8 +330,22 @@ NTSYS(NtUnlockVirtualMemory) { return st::SUCCESS; }
 
 // Another process's memory: a child's, through the host.
 static NTSTATUS remote_copy(Process& p, u64 remote, u64 local, u64 n, u64 done_out, bool write) {
+    if (!write) AddressSpace::get().open_image_cow(local, n);
     iovec l{gp<void>(local), n}, r{reinterpret_cast<void*>(remote), n};
     ssize_t k = write ? process_vm_writev(p.host_pid, &l, 1, &r, 1, 0) : process_vm_readv(p.host_pid, &l, 1, &r, 1, 0);
+    // process_vm_writev cannot raise the destination process's guest write fault.
+    // Ask that kernel to prepare only its still-writable tracked image data pages.
+    if (write && n && (k < 0 ? errno == EFAULT : static_cast<u64>(k) < n)) {
+        const int first_error = errno;
+        const u64 done = k > 0 ? static_cast<u64>(k) : 0;
+        ke::Message a;
+        if (nt_success(remote_vm(p, RpcOp::OpenImageCow, {remote + done, n - done}, a)) && a.a[0]) {
+            iovec left{gp<void>(local + done), n - done}, right{reinterpret_cast<void*>(remote + done), n - done};
+            const ssize_t more = process_vm_writev(p.host_pid, &left, 1, &right, 1, 0);
+            if (more >= 0) k = static_cast<ssize_t>(done) + more;
+            else if (done) k = static_cast<ssize_t>(done);
+        } else errno = first_error;
+    }
     if (done_out) *gp<u64>(done_out) = k > 0 ? static_cast<u64>(k) : 0;
     if (k < 0) {
         PN_INFO("[vm] %s of a child's memory failed: %s", write ? "write" : "read", strerror(errno));

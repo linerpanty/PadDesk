@@ -81,6 +81,11 @@ struct LateStatus {
         at = *reinterpret_cast<const u32*>(at);
         narrow = true;
     }
+    // The same for a request that is done when its call returns, if others may hear of it before: whoever takes the packet may use the
+    // block for something else at once. wow64.dll copies its own over the program's only if it is not as it was.
+    void direct() {
+        if (!narrow && own()) pend();
+    }
     // The program's own, also when the call is not over yet: what a routine is given, by which programs find their request. To be asked
     // for before put(), which writes over the address.
     u64 own() const { return g_wow && at && !narrow ? *reinterpret_cast<const u32*>(at) : at; }

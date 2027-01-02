@@ -102,7 +102,8 @@ void section_open(int fd, bool image);   // fd is a section's own open file
 void section_closed(int fd);
 void release_files();                    // the process ends: before anyone hears of it
 bool file_has_section(int fd);           // a file that has one cannot be deleted
-bool file_can_be_replaced(const std::string& host_path);
+bool file_has_image(int fd);             // one that runs
+bool file_can_be_replaced(const std::string& host_path, bool posix);
 
 // Named pipes (nt/pipe.cpp). `name` is what follows \Device\NamedPipe\.
 NTSTATUS pipe_open(const std::u16string& name, u32 access, u32 options, std::shared_ptr<File>& out);
@@ -112,6 +113,7 @@ void pipe_decode(File& f, const std::string& s);
 std::string pipe_security(const File& f);  // the descriptor of its name, for all its instances and clients; empty: none was given
 bool set_pipe_security(const File& f, const std::string& descriptor);  // false: it is no pipe with a name
 std::string new_security(u64 descriptor);  // what a new object gets that its maker gave this descriptor
+Label given_label(u64 attributes);         // the one in the descriptor of these OBJECT_ATTRIBUTES, which may be 0
 std::u16string pipe_name(const File& f);  // from the backslash on, which is all that an anonymous one has
 
 }  // namespace pn

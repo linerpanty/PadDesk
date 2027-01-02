@@ -9,6 +9,7 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.media.AudioManager;
 import android.database.ContentObserver;
 import android.provider.Settings;
@@ -27,12 +28,14 @@ import android.os.Looper;
 import android.util.Log;
 import android.widget.Toast;
 
+import java.net.Inet4Address;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * The Windows that runs, and what the app knows of it. There is one for the whole app: the desktop
@@ -74,6 +77,9 @@ final class Session {
     private int shownWidth, shownHeight;  // of the desktop, 0 while nobody sees it
     private MainActivity desktop;
     private volatile boolean pointerHeld;  // by a game, as last told
+    private static final int ARROW = 32512;  // IDC_ARROW
+    private volatile int pointerShape = ARROW;
+    private volatile Consumer<MainActivity> pointerPicture;  // tells what a program's own pointer looks like; the host says it once
     private volatile Rect cursorClip;     // what the desktop was last told of it
     private final List<ProgramActivity> programs = new ArrayList<>();
     private PanelActivity front;          // where the user is, or was last
@@ -141,6 +147,8 @@ final class Session {
         events = run;
         menuButton = 0;
         pointerHeld = false;
+        pointerShape = ARROW;
+        pointerPicture = null;
         link = new Link(kernel.socket(), 0, shownWidth, shownHeight, run);
         link.bitmaps(external.isActive());
         ++clipVersion;
@@ -265,7 +273,13 @@ final class Session {
         NetworkCapabilities caps = now == null ? null : manager.getNetworkCapabilities(now);
         networkType = now == null ? 0 : caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? 2 : 1;
         sendTrayStatus();
-        at.networkChanged(now == null ? 0 : now.getNetworkHandle());
+        LinkProperties its = now == null ? null : manager.getLinkProperties(now);
+        String gateway = "";
+        if (its != null)
+            for (RouteInfo r : its.getRoutes())
+                if (r.isDefaultRoute() && r.getGateway() instanceof Inet4Address && !r.getGateway().isAnyLocalAddress())
+                    gateway = r.getGateway().getHostAddress();
+        at.networkChanged(now == null ? 0 : now.getNetworkHandle(), gateway);
     }
 
     private final Runnable tellNetwork = this::networkIsNew;
@@ -338,6 +352,9 @@ final class Session {
         external.setListener(a::onExternalOutputChanged);
         if (cursorClip != null) a.onCursorClip(cursorClip);
         a.onPointerHeld(pointerHeld);
+        Consumer<MainActivity> look = pointerPicture;
+        if (look != null) look.accept(a);
+        a.onPointerShape(pointerShape);
     }
 
     void detach(MainActivity a) {
@@ -711,8 +728,19 @@ final class Session {
         public void onPointerShape(int shape) {
             if (!open()) return;
             external.onPointerShape(shape);
+            pointerShape = shape;
             MainActivity d = desktop;
             if (d != null) d.onPointerShape(shape);
+        }
+
+        @Override
+        public void onPointerPicture(Bitmap picture, int x, int y, int unit) {
+            if (!open()) return;
+            external.onPointerPicture(picture, x, y, unit);
+            Consumer<MainActivity> look = a -> a.onPointerPicture(picture, x, y, unit);
+            pointerPicture = look;
+            MainActivity d = desktop;
+            if (d != null) look.accept(d);
         }
 
         @Override

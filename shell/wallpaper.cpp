@@ -5,9 +5,6 @@
 #include <objbase.h>
 #include <wincodec.h>
 
-#include <atomic>
-#include <mutex>
-
 namespace wallpaper {
 
 template <typename T>
@@ -61,12 +58,9 @@ static BYTE *load(const wchar_t *path, UINT width, UINT height) {
     return pixels;
 }
 
-static std::atomic<LPARAM> g_size;  // of the screen, as it is now
+static LPARAM g_size;  // of the screen that it was painted for
 
-static void paint(LPARAM size) {
-    static std::mutex one;  // at a time: the last one has the newest size and setting
-    std::lock_guard lock(one);
-    if (size != g_size) return;
+void paint() {
     wchar_t path[MAX_PATH] = L"";
     DWORD bytes = sizeof path;
     RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper", RRF_RT_REG_SZ, nullptr, path, &bytes);
@@ -74,12 +68,9 @@ static void paint(LPARAM size) {
         GetWindowsDirectoryW(path, MAX_PATH);
         lstrcatW(path, L"\\Web\\Wallpaper\\Windows\\img0.jpg");
     }
-    int w = LOWORD(size), h = HIWORD(size);
+    const int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    g_size = MAKELPARAM(w, h);
     BYTE *pixels = load(path, static_cast<UINT>(w), static_cast<UINT>(h));
-    if (size != g_size) {  // it has got another one meanwhile
-        if (pixels) HeapFree(GetProcessHeap(), 0, pixels);
-        return;
-    }
     HDC dc = GetDC(GetDesktopWindow());
     if (pixels) {
         BITMAPINFO bi = {};
@@ -98,20 +89,8 @@ static void paint(LPARAM size) {
     ReleaseDC(GetDesktopWindow(), dc);
 }
 
-void paint() {
-    g_size = MAKELPARAM(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-    paint(g_size);
-}
-
-void fit(LPARAM size) {
-    if (g_size.exchange(size) == size) return;  // only the scale is another one
-    HANDLE t = CreateThread(nullptr, 0, [](void *size) -> DWORD {
-        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        paint(reinterpret_cast<LPARAM>(size));
-        CoUninitialize();
-        return 0;
-    }, reinterpret_cast<void *>(size), 0, nullptr);
-    if (t) CloseHandle(t);
+void fit() {
+    if (MAKELPARAM(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) != g_size) paint();
 }
 
 }

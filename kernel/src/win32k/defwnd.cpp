@@ -44,7 +44,7 @@ Rect button_rect(Window* w, u32 hit) {
     i32 f = frame_size(w), x = w->rect().right - f, y = w->rect().top + f;
     i32 n = hit == 20 ? 0 : hit == 9 ? 1 : 2;
     if (n && !(s & (WS_MAXIMIZEBOX | WS_MINIMIZEBOX))) return Rect{};
-    const bool floating = !w->child() && !(s & (WS_MINIMIZE | WS_MAXIMIZE)) && !w->view_w && !w->layered && !w->has_shape;
+    const bool floating = !w->child() && !(s & (WS_MINIMIZE | WS_MAXIMIZE)) && !w->view_w && w->opaque_frame() && !w->has_shape;
     return in_frame(w, Rect{x - bw * (n + 1), floating ? w->rect().top + 1 : y, x - bw * n, y + dp(23)});
 }
 
@@ -73,7 +73,7 @@ u64 hit_test(Window* w, i32 x, i32 y) {
                 Rect b = button_rect(w, hit);
                 if (x >= b.left && x < b.right && y >= r.top) return hit;
             }
-            if ((s & WS_SYSMENU) && !(w->exstyle() & (WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME)) &&
+            if ((s & WS_SYSMENU) && !w->wizard_caption() && !(w->exstyle() & (WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME)) &&
                 (mirrored(w) ? x >= r.right - frame_size(w) - dp(26) : x < r.left + frame_size(w) + dp(26)))
                 return 3;  // HTSYSMENU
             return 2;  // HTCAPTION

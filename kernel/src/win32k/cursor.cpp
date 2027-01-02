@@ -125,6 +125,24 @@ u32 pointer_shape() {
     return cursor_shape(in.cursor);
 }
 
+bool pointer_picture(PointerPicture& out) {
+    const CurIcon* ci = find(input_state().cursor);
+    if (!ci || ci->frame.color.empty() || ci->frame.cx > 256 || ci->frame.cy > 256) return false;
+    const Frame& f = ci->frame;
+    out.w = f.cx, out.h = f.cy;
+    out.x = std::clamp(ci->hot_x, 0, f.cx - 1), out.y = std::clamp(ci->hot_y, 0, f.cy - 1);
+    out.bgra.assign(f.color.begin(), f.color.end());
+    if (f.has_alpha) return true;
+    for (size_t i = 0; i < out.bgra.size(); ++i) {
+        if (!f.has_color) out.bgra[i] = f.mask[i] == 2 ? 0xFFFFFF : 0;
+        // Set in both halves, it turns what is below it around. The app has no such pointer: black, as on a white window.
+        const bool shows = !(f.mask[i] & 1) || f.mask[i] == 3 || (f.has_color && (out.bgra[i] & 0xFFFFFF));
+        if (f.has_color && (f.mask[i] & 1)) out.bgra[i] = 0;
+        out.bgra[i] = shows ? out.bgra[i] | 0xFF000000 : 0;
+    }
+    return true;
+}
+
 bool pointer_held() {
     const Input& in = input_state();
     if (pointer_shape() != 0) return false;
@@ -231,7 +249,8 @@ NTSYS(NtUserFindExistingCursorIcon) {
         if (ci.shared && (!ci.pid || ci.pid == current_pid()) && ci.icon == icon && ci.module == mod && ci.res_id == id && ci.res_name == name &&
             (!cx || !ci.frame.cx || ci.frame.cx == cx))
             return h;
-    if (!icon && id >= 32512 && id <= 32672 && (mod.empty() || mod == u"USER32")) return system_cursor(id);
+    // Those for scrolling with the middle button, 32652 to 32662, are not drawn here: user32 has them, and loads them itself when none is found.
+    if (!icon && id >= 32512 && id <= 32672 && !(id >= 32652 && id <= 32662) && (mod.empty() || mod == u"USER32")) return system_cursor(id);
     // IDI_APPLICATION, _ERROR, _QUESTION, _WARNING, _INFORMATION, _WINLOGO, _SHIELD: Windows loads them when
     // the session starts, here they are when the first program asks.
     if (icon && id >= 32512 && id <= 32518 && mod == u"USER32") {

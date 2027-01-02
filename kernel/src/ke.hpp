@@ -82,6 +82,7 @@ struct Cell {
     u32 recursion = 0;
     Cell *prev = nullptr, *next = nullptr;
     sstring name;
+    Label label;
     // sections
     u64 size = 0, mem = 0, block = 0;  // mem: where in the session's memory, for one with no file
     u32 prot = 0, attrs = 0;

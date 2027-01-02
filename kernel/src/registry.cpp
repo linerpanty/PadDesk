@@ -1664,6 +1664,13 @@ static void fix_software_classes() {
         command(with, u"with");
     }
     drop_key(ensure(ensure(all, u"shellex", false), u"ContextMenuHandlers", false), u"Open With");
+    // Programs that ask for it themselves, or open a file that nothing is registered for: shell32 makes this class.
+    const std::u16string launcher = u"{B6EFE5F2-05F9-4B51-9562-D392EF984671}";
+    RegNode& server = ensure(ensure(ensure(*classes, u"CLSID", false), launcher, false), u"LocalServer32", false);
+    set_sz(server, u"", ours + u"with");
+    for (const char16_t* at : {u"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OpenWith",
+                               u"\\REGISTRY\\MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\OpenWith"})
+        if (RegNode* key = nullptr; nt_success(walk(split(at), split(at).size(), false, key))) set_sz(*key, u"OpenWithLauncher", launcher);
     // These have a type with a program that is not in the image, such as Media Player, or with none at all: then the
     // first verb there is would run, which is to print a picture.
     const bool viewer = program_there(u"\"%ProgramFiles%\\Windows Photo Viewer\\PhotoViewer.dll\"");
@@ -2425,6 +2432,12 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     set_dword(*chrome, u"DefaultBrowserSettingEnabled", 0);
     set_dword(*chrome, u"RendererAppContainerEnabled", 0);
     set_dword(*chrome, u"BackgroundModeEnabled", 0);
+    // Office signs in through Windows' account broker on every Windows 10 and 11, and only asks for the version. The broker is a
+    // packaged app that does not run here, and all that Office says is "something went wrong" [4wp0s]. With this setting of
+    // its own it shows Microsoft's page itself, as it does on older versions. It reads it from the person's registry only.
+    RegNode* office = &their;
+    for (const char16_t* k : {u"Microsoft", u"Office", u"16.0", u"Common", u"ExperimentEcs", u"Overrides"}) office = &ensure(*office, k, false);
+    if (const char16_t* gate = u"Microsoft.Office.Identity.TestGate.DisableBrokerForOneAuth"; !reg_value(*office, gate)) set_sz(*office, gate, u"true");
 
     // What Windows writes here as it starts. Installers read it to choose their files, letter by letter.
     RegNode* vars = system.get();

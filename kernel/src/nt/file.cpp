@@ -322,7 +322,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         info = FILE_CREATED;
         if (attributes & kKeptAttributes & ~FILE_ATTRIBUTE_ARCHIVE)
             set_attributes(rp.host, attributes | (options & FILE_DIRECTORY_FILE ? 0 : FILE_ATTRIBUTE_ARCHIVE));
-        if (u64 sd = gp<ObjectAttributes>(attrs)->SecurityDescriptor) set_file_security(rp.host, sd, 7);  // owner, group, DACL
+        if (u64 sd = gp<ObjectAttributes>(attrs)->SecurityDescriptor) set_file_security(rp.host, sd, 0x17);  // owner, group, DACL, label
         stat(rp.host.c_str(), &sb);
         journal(rp.host, kCreated);
     }
@@ -385,16 +385,18 @@ static std::shared_ptr<File> file_of(u64 h, NTSTATUS& s) { return ref_as<File>(h
 // what follows: the event, the APC, or a packet at the port the file is associated with.
 void complete_io(Call& c, u64 event, u64 iosb, NTSTATUS s, u64 info) {
     u64 apc = c.arg(2), ctx = c.arg(3);
-    const u64 own = apc ? LateStatus{iosb}.own() : 0;
-    put_iosb(iosb, s, info);
+    LateStatus status{iosb};
+    const u64 own = apc ? status.own() : 0;
     // On Windows, synchronous NT_ERROR returns (including STATUS_END_OF_FILE) never
     // signal the event or queue an APC / IOCP packet; callers treat them as completed
     // immediately and may free the OVERLAPPED / TP_IO right away.
-    if (s >= 0xC0000000) return;
+    if (s >= 0xC0000000) return put_iosb(iosb, s, info);
     std::shared_ptr<Event> ev;
     NTSTATUS es;
     if (event) ev = ref_as<Event>(event, ObjType::Event, es);
     auto f = ref_as<File>(c.arg(0), ObjType::File, es);
+    if (f && !f->synchronous()) status.direct();
+    status.put(s, info);
     std::lock_guard lk(wait_mutex());
     if (ev) ev->set(true);
     if (apc && c.th) c.th->apcs.push_back(Apc{apc, ctx, own, 0});
@@ -500,6 +502,7 @@ static NTSTATUS scattered(Call& c, bool write) {
     for (u64 p = c.arg(5); left; p += 8) {
         u32 n = std::min<u32>(left, 4096);
         parts.push_back({gp<void>(*gp<u64>(p)), n});
+        if (!write) about_to_write(*gp<u64>(p), n);
         left -= n;
     }
     int64_t at = *gp<int64_t>(c.arg(7));
@@ -855,7 +858,8 @@ NTSYS(NtSetInformationFile) {
             if ((fl & 0x11) == 1 && !f->directory && !f->link && !f->host_path.empty() && stat(f->host_path.c_str(), &sb) == 0 &&
                 (attributes_of(sb, f->host_path) & FILE_ATTRIBUTE_READONLY))
                 return st::CANNOT_DELETE;
-            if ((fl & 1) && !f->directory && f->fd >= 0 && file_has_section(f->fd)) return st::CANNOT_DELETE;
+            // With POSIX' meaning (2), as DeleteFile asks for it, only a file that runs is kept; one that is mapped goes, and the maps stay.
+            if ((fl & 1) && !f->directory && f->fd >= 0 && (fl & 2 ? file_has_image(f->fd) : file_has_section(f->fd))) return st::CANNOT_DELETE;
             if ((fl & 1) && f->directory && !f->link && !std::filesystem::is_empty(f->host_path, ec) && !ec) return st::DIRECTORY_NOT_EMPTY;
             f->delete_on_close = (fl & 1) != 0;
             break;
@@ -934,7 +938,7 @@ NTSYS(NtSetInformationFile) {
             const bool itself = !link && (rp.exists || rp.link) && is_asked(f->host_path) && same_entry(rp.host, f->host_path);
             std::string named = is_asked(rp.host) ? rp.host.substr(0, rp.host.rfind('/') + 1) + narrow(asked) : rp.host;
             if ((rp.exists || rp.link) && !replace && !itself) return st::OBJECT_NAME_COLLISION;
-            if (rp.exists && !rp.link && !itself && rp.host != f->host_path && !file_can_be_replaced(rp.host)) return st::ACCESS_DENIED;
+            if (rp.exists && !rp.link && !itself && rp.host != f->host_path && !file_can_be_replaced(rp.host, ex && flags & 2)) return st::ACCESS_DENIED;
             if (link) {
                 s = rp.exists && rp.host == f->host_path ? st::SUCCESS : another_name(f->host_path, rp.host);
                 if (!nt_success(s)) return s;
@@ -1264,7 +1268,7 @@ static NTSTATUS query_directory(Call& c, u64 h, u64 iosb, u64 buf, u32 len, u32 
         if (single) break;
     }
     if (!count) {
-        NTSTATUS e = first ? st::NO_SUCH_FILE : st::NO_MORE_FILES;
+        NTSTATUS e = first && !f->pipe_dir ? st::NO_SUCH_FILE : st::NO_MORE_FILES;  // the pipes' never says the first
         put_iosb(iosb, e, 0);
         return e;
     }
@@ -1320,6 +1324,7 @@ NTSYS(NtDeviceIoControlFile) {
     if (f->dev == Device::Random) {  // whatever is asked (IOCTL_KSEC_RNG and friends): random bytes
         u64 out = c.arg(8);
         u32 len = c.arg32(9);
+        about_to_write(out, len);
         for (u32 done = 0; done < len;) {
             ssize_t n = getrandom(gp<void>(out + done), len - done, 0);
             if (n <= 0) return st::UNSUCCESSFUL;
@@ -1774,7 +1779,7 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
         // Windows without media: not there. Programs then take a decoder of their own, or say what they miss.
         if (!decoder_image_allowed(upcase(f->nt_path), f->host_path)) return st::DLL_NOT_FOUND;
         s = read_image_info(sec->fd, sec->img);
-        if (!nt_success(s)) return st::INVALID_IMAGE_FORMAT;
+        if (!nt_success(s)) return s;
         // For its resources alone it may be for any processor: SEC_IMAGE_NO_EXECUTE, or one that has no code, as many DLLs with a
         // program's texts are.
         if ((alloc_attrs & 0x11000000) != 0x11000000 && !sec->img.runs() && (sec->img.contains_code || sec->img.managed)) {
@@ -1822,6 +1827,7 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
     NTSTATUS s = new_object_path(attrs, path);
     if (!nt_success(s)) return s;
     NTSTATUS result = st::SUCCESS;
+    sec->label = given_label(attrs);
     std::shared_ptr<Object> obj = sec;
     if (!path.empty()) PN_TRACE("    section %s", narrow(path).c_str());
     if (!path.empty()) {

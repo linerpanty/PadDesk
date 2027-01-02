@@ -31,6 +31,8 @@ struct Object {
     } what = {};
     u64 memory = 0, size = 0;  // of a fence: where its value is
     bool owned = false;
+    bool first = false;        // of an allocation: it came with its resource, as the surface that is shown does
+    u64 locked = 0;            // of one: which Lock the last of it was
     bool monitored = false;    // a fence: calls give an array with its values
     u32 pending = 0;  // of a context: work given to WARP's threads that is not done
     bool queued = false;     // a context of the later driver model, with
@@ -56,6 +58,9 @@ std::shared_ptr<Object> find_global(u32 h, Object::Type type);
 bool shared_known(u32 h);  // an allocation of a shared resource, by the handle it was made with: does anything hold it?
 // What a handle that NtGdiDdDDIShareObjects made stands for.
 std::vector<std::shared_ptr<Object>> shared_objects(u64 handle, NTSTATUS& s);
+
+// DirectDraw with a palette has written to the surface that is shown, and says so: it is seen now. False if there is none.
+bool show_palette_surface(Call& c);
 
 // The adapter that the display is on: its name, and what it is called below ROOT.
 std::pair<std::u16string, std::u16string> shown_adapter();

@@ -10,6 +10,7 @@
 #include "../nt/devices.hpp"
 #include "../log.hpp"
 #include "../syscall.hpp"
+#include "../vm.hpp"
 #include "draw.hpp"
 #include "refresh.hpp"
 #include "window.hpp"
@@ -639,10 +640,12 @@ NTSYS(NtUserEndDeferWindowPosEx) {
 NTSYS(NtUserSetLayeredWindowAttributes) {
     Window* w = window(c.arg(0));
     if (!w) return 0;
+    const bool framed = w->opaque_frame();
     w->colorkey = to_pixel(c.arg32(1) & 0xFFFFFF);
     w->alpha = (c.arg32(3) & 2) ? static_cast<u8>(c.arg32(2)) : 255;
     w->layered = static_cast<u8>(0x80 | (c.arg32(3) & 3) | 8);
     if (w->own_picture) w->own_picture = false, ++layout_generation();  // its DCs draw again
+    if (framed != w->opaque_frame() && w->top_level() && (w->style() & WS_CAPTION) == WS_CAPTION) draw_frame(w);
     damage(w);
     return 1;
 }
@@ -1068,6 +1071,28 @@ NTSYS(NtUserCreateActivationObject) {
     return 1;
 }
 NTSYS(NtUserEnableMouseInPointerForWindow) { return 1; }
+
+// Anchor and size are already in the guest's screen coordinates, including its DPI.
+NTSYS(NtUserCalculatePopupWindowPosition) {
+    if (c.arg(3)) return 0;  // Placement around an exclusion rectangle is not implemented.
+    auto& as = AddressSpace::get();
+    if (!as.readable(c.arg(0), sizeof(Point)) || !as.readable(c.arg(1), sizeof(Point)) ||
+        !as.writable(c.arg(4), sizeof(Rect))) return 0;
+    const Point anchor = *gp<Point>(c.arg(0)), size = *gp<Point>(c.arg(1));
+    if (size.x < 0 || size.y < 0) return 0;
+    const u32 flags = c.arg32(2);
+    const Rect work = work_area();
+    const bool in_work = anchor.x >= work.left && anchor.x < work.right && anchor.y >= work.top && anchor.y < work.bottom;
+    const Rect area = (flags & 0x10000) || in_work ? work : Rect{0, 0, screen_w(), screen_h()};  // TPM_WORKAREA
+    auto position = [](i64 p, i64 length, i64 lo, i64 hi, bool center, bool far) {
+        return std::clamp(p - (center ? length / 2 : far ? length : 0), lo, std::max(lo, hi - length));
+    };
+    const i64 x = position(anchor.x, size.x, area.left, area.right, flags & 4, flags & 8);
+    const i64 y = position(anchor.y, size.y, area.top, area.bottom, flags & 16, flags & 32);
+    *gp<Rect>(c.arg(4)) = {i32(x), i32(y), i32(x + size.x), i32(y + size.y)};
+    return 1;
+}
+
 NTSYS(NtUserDisableThreadIme) { return 1; }
 NTSYS(NtUserGetWindowDisplayAffinity) {
     if (!window(c.arg(0)) || !c.arg(1)) return 0;
@@ -1080,7 +1105,7 @@ NTSYS(NtUserGetWindowDisplayAffinity) {
 NTSYS(NtUserGetCurrentInputMessageSource) {
     if (!c.arg(0)) return 0;
     const u32 m = queue_of(w32(c).tid).last.message;
-    const bool key = m >= 0x100 && m <= 0x109, mouse = (m >= 0x200 && m <= 0x20E) || (m >= 0xA0 && m <= 0xAD), touch = m >= 0x240 && m <= 0x257;
+    const bool key = m >= 0x100 && m <= 0x109, mouse = (m >= 0x200 && m <= 0x20E) || (m >= 0xA0 && m <= 0xAD) || (m >= 0x245 && m <= 0x247), touch = m >= 0x240 && m <= 0x257;
     gp<u32>(c.arg(0))[0] = key ? 1 : mouse ? 2 : touch ? 4 : 0;  // IMDT_KEYBOARD, _MOUSE, _TOUCH, _UNAVAILABLE
     gp<u32>(c.arg(0))[1] = key || mouse || touch ? 1 : 0;        // IMO_HARDWARE, IMO_UNAVAILABLE
     return 1;

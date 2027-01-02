@@ -14,12 +14,13 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "PocketNT"
-            VALUE "FileDescription", "PocketNT Direct3D driver"
+            VALUE "CompanyName", "PadDesk"
+            VALUE "FileDescription", "PadDesk Direct3D driver"
             VALUE "FileVersion", "10.26100.1.0"
             VALUE "InternalName", "pntd3d"
+            VALUE "LegalCopyright", "PadDesk and PocketNT contributors, GPL-3.0, https://github.com/linerpanty/PadDesk"
             VALUE "OriginalFilename", "pntd3d.dll"
-            VALUE "ProductName", "PocketNT"
+            VALUE "ProductName", "PadDesk"
             VALUE "ProductVersion", "10.26100.1.0"
         END
     END
