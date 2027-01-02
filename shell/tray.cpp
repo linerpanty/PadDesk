@@ -331,6 +331,7 @@ int unread() { return g_unread; }
 static OverflowGrid g_grid;
 static int g_hover = -1;  // among all icons
 static bool g_clicked;    // as on the taskbar: no tip then
+static DWORD g_clicked_at;
 
 bool overflow_shown() { return g_overflow_shown; }
 
@@ -399,6 +400,7 @@ static LRESULT CALLBACK overflow_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_RBUTTONDOWN:
             taskbar::hide_tip();
             g_clicked = true;
+            g_clicked_at = GetMessagePos();
             [[fallthrough]];
         case WM_LBUTTONUP:
         case WM_RBUTTONUP: {
@@ -417,7 +419,7 @@ static LRESULT CALLBACK overflow_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             mouse(at, msg, Canvas::on_screen(w, p));
             if (at != g_hover) {
                 g_hover = at;
-                g_clicked = false;
+                if (GetMessagePos() != g_clicked_at) g_clicked = false;
                 taskbar::hide_tip();
                 draw_overflow();
                 TRACKMOUSEEVENT t{sizeof t, TME_LEAVE | TME_HOVER, w, 500};
@@ -434,6 +436,7 @@ static LRESULT CALLBACK overflow_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_MOUSELEAVE:
             g_hover = -1;
+            if (GetMessagePos() != g_clicked_at) g_clicked = false;
             taskbar::hide_tip();
             if (g_overflow_shown) draw_overflow();
             return 0;
@@ -592,7 +595,9 @@ void fit() {
     if (IsWindowVisible(g_toast)) draw_toast();
     refresh_list();
     if (!g_overflow_shown) return;
-    g_hover = -1;  // another icon may be under the pointer, on another page
+    g_hover = -1;  // another icon may be under the resting pointer, on another page
+    g_clicked = true;
+    g_clicked_at = GetMessagePos();
     taskbar::hide_tip();
     draw_overflow();  // or closes it, where the taskbar has room for all icons now
 }
