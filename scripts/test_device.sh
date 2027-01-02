@@ -214,6 +214,7 @@ if command -v zig >/dev/null; then
     guest placement -luser32
     guest taskbar -luser32
     guest hung -luser32 -lshell32
+    guest gcroom -luser32
     guest iconplaces -luser32 -lshell32 -lole32 -luuid -ladvapi32
     guest awake -lpowrprof
     guest shutdownlevel
