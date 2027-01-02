@@ -329,7 +329,6 @@ int unread() { return g_unread; }
 // ---- the icons behind the arrow -----------------------------------------------------------------
 
 static OverflowGrid g_grid;
-static int g_middle;      // where the arrow is
 static int g_hover = -1;  // among all icons
 static bool g_clicked;    // as on the taskbar: no tip then
 
@@ -370,7 +369,7 @@ static void draw_overflow() {
     }
     c.panel(px(8), ui::kBorder);
     const int left = work.left + g_grid.inset, right = std::max<int>(left, work.right - g_grid.inset - w);
-    c.show(g_overflow, std::clamp(g_middle - w / 2, left, right), work.bottom - g_grid.inset - h);
+    c.show(g_overflow, std::clamp(taskbar::arrow() - w / 2, left, right), work.bottom - g_grid.inset - h);
 }
 
 static void turn_page(int delta) {
@@ -443,11 +442,10 @@ static LRESULT CALLBACK overflow_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(w, msg, wp, lp);
 }
 
-void toggle_overflow(int middle) {
+void toggle_overflow() {
     if (g_overflow_shown) return hide_overflow();
     g_overflow_shown = true;
     g_grid.page = 0;
-    g_middle = Canvas::from_right ? GetSystemMetrics(SM_CXSCREEN) - middle : middle;
     draw_overflow();
     if (!g_overflow_shown) return;
     ShowWindow(g_overflow, SW_SHOW);
@@ -588,6 +586,15 @@ void mouse(int n, UINT msg, POINT at) {
         if (msg == WM_LBUTTONUP) tell(i, NIN_SELECT, at);
         if (msg == WM_RBUTTONUP) tell(i, WM_CONTEXTMENU, at);
     }
+}
+
+void fit() {
+    if (IsWindowVisible(g_toast)) draw_toast();
+    refresh_list();
+    if (!g_overflow_shown) return;
+    g_hover = -1;  // another icon may be under the pointer, on another page
+    taskbar::hide_tip();
+    draw_overflow();  // or closes it, where the taskbar has room for all icons now
 }
 
 void init() {

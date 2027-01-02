@@ -183,6 +183,10 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(w, msg, wp, lp);
 }
 
+void fit() {
+    if (g_shown) draw();
+}
+
 void init() { g_window = ui::popup(L"PntSwitcher", proc); }
 
 }

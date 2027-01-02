@@ -56,17 +56,10 @@ struct Item {
 static std::vector<Item> g_items;
 static int g_pinned_title = -1, g_new_title = -1, g_apps_title = -1;
 
-static SIZE size() {
-    RECT work = ui::work_area();
-    int w = px(600), h = px(620), gap = px(12);
-    return {std::min<int>(w, work.right - work.left - 2 * gap), std::min<int>(h, work.bottom - work.top - 2 * gap)};
-}
-static RECT search_box() { return {px(28), px(20), size().cx - px(28), px(56)}; }
-static RECT view() { return {px(12), px(68), size().cx - px(12), size().cy - px(56)}; }
-static RECT power_button() {
-    SIZE s = size();
-    return {s.cx - px(68), s.cy - px(48), s.cx - px(28), s.cy - px(8)};
-}
+static SIZE g_size;  // of the menu. Only layout() measures it: the screen can change at any time, also in the middle of a drawing
+static RECT search_box() { return {px(28), px(20), g_size.cx - px(28), px(56)}; }
+static RECT view() { return {px(12), px(68), g_size.cx - px(12), g_size.cy - px(56)}; }
+static RECT power_button() { return {g_size.cx - px(68), g_size.cy - px(48), g_size.cx - px(28), g_size.cy - px(8)}; }
 
 static int index_of(const std::wstring &path) {
     for (int by = 0; by < 3; by++)
@@ -89,6 +82,9 @@ static int found_at(const std::wstring &name) {
 }
 
 static void layout() {
+    const RECT work = ui::work_area();
+    const int gap = px(12);
+    g_size = {std::min<int>(px(600), work.right - work.left - 2 * gap), std::min<int>(px(620), work.bottom - work.top - 2 * gap)};
     g_items.clear();
     g_list_old = true;
     RECT v = view();
@@ -210,7 +206,7 @@ static void paint_list() {
 
 // What is around the list.
 static void paint_frame() {
-    const SIZE s = size();
+    const SIZE s = g_size;
     const RECT v = view();
     if (!g_frame || g_frame->width != s.cx || g_frame->height != s.cy) g_frame = std::make_unique<Canvas>(s.cx, s.cy);
     Canvas &c = *g_frame;
@@ -252,7 +248,7 @@ static void place() {
 
 static void draw() {
     if (!g_shown) return;
-    const SIZE s = size();
+    const SIZE s = g_size;
     if (g_frame_old || !g_frame || g_frame->width != s.cx || g_frame->height != s.cy) paint_frame();
     paint_list();
     const RECT v = view();
@@ -594,5 +590,12 @@ void toggle() {
 }
 
 bool shown() { return g_shown; }
+
+void fit() {
+    if (!g_shown) return;
+    g_frame_old = true;  // the colours may be others, too
+    layout();
+    draw();
+}
 
 }
