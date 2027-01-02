@@ -2503,6 +2503,16 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     }
     if (first) sh.session_start = sh.end = static_cast<u64>(lseek(g_journal, 0, SEEK_END));
     replay();
+    // No "fullscreen optimizations": with them Direct3D 9 gives a game that has the whole screen to the window manager, in a surface
+    // behind a window of its own (D3DProxyWindow), and only the window's white is seen. It asks a service for them that starts with
+    // Explorer, so games showed what they draw until Explorer was opened. All three are needed, and here, after the journal: what a
+    // program once wrote or deleted would leave a game white again.
+    RegNode* games = person.get();
+    for (const char16_t* k : {u"System", u"GameConfigStore"}) games = &ensure(*games, k, false);
+    reg_load(*games);
+    set_dword(*games, u"GameDVR_FSEBehaviorMode", 2);
+    set_dword(*games, u"GameDVR_HonorUserFSEBehaviorMode", 1);
+    set_dword(*games, u"GameDVR_FSEBehavior", 2);
     sh.lock.unlock();
     if (first) {
         leave_temporary_profile(root);
